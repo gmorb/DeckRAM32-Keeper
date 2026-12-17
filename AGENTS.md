@@ -104,6 +104,12 @@ build/make_social.py        Generates docs/social-preview.png (1280x640 GitHub
                             the repo's Settings -> Social preview (browser-only).
 docs/banner.png             README banner (committed asset; make_banner.py).
 docs/social-preview.png     GitHub social preview (committed asset; make_social.py).
+NOTICE.md                   Third-party components bundled in the AppImage and
+                            their licenses (PySide6 LGPL-3.0, py7zr LGPL-2.1+, …).
+licenses/                   Canonical FSF LGPL/GPL texts that assemble.sh copies
+                            into the AppImage (usr/share/licenses/) since the Qt
+                            wheels don't embed them. Keep NOTICE.md in sync if the
+                            bundled dependency set changes.
 README.md MANUAL.md CHANGELOG.md   MANUAL.md is the source of the PDF manual;
                             keep it current when you change user-facing behaviour.
 ```

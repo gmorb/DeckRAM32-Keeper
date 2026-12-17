@@ -146,4 +146,7 @@ belong to their owners.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+DeckRAM32 Keeper is **MIT** — see [LICENSE](LICENSE). It bundles third-party
+components under their own licenses (PySide6 is LGPL-3.0, py7zr is LGPL-2.1+, plus
+several MIT/BSD libraries); these are listed in [NOTICE.md](NOTICE.md), and their
+full license texts ship inside the AppImage under `usr/share/licenses/`.

@@ -122,6 +122,31 @@ Categories=Utility;System;Settings;
 Keywords=bios;ram;32gb;steamdeck;flash;
 DESK
 
+echo "== collect license texts into the AppImage =="
+# The AppImage redistributes PySide6 (LGPL-3.0), py7zr & friends (LGPL-2.1+) and
+# several MIT/BSD libs. Carry every bundled package's own license text plus this
+# project's LICENSE/NOTICE inside the artifact so the notices travel with it.
+LICDIR="$APPDIR/usr/share/licenses"
+SP_LIC="$APPDIR/usr/lib/python$PYVER/site-packages"
+mkdir -p "$LICDIR"
+cp "$HERE/../LICENSE" "$LICDIR/DeckRAM32-Keeper-LICENSE.txt" 2>/dev/null || true
+cp "$HERE/../NOTICE.md" "$LICDIR/" 2>/dev/null || true
+cp "$HERE/../vendor/SD-APCB-Tool/LICENSE" "$LICDIR/SD-APCB-Tool-LICENSE.txt" 2>/dev/null || true
+# Canonical copyleft texts for the LGPL libraries (PySide6 wheels don't embed them)
+cp "$HERE"/../licenses/*.txt "$LICDIR/" 2>/dev/null || true
+for di in "$SP_LIC"/*.dist-info; do
+    [ -d "$di" ] || continue
+    pkg="$(basename "$di")"; pkg="${pkg%.dist-info}"
+    # Only create the per-package dir when it actually has a license text, so no
+    # empty dirs are left behind (and no rmdir cleanup is needed).
+    while IFS= read -r f; do
+        mkdir -p "$LICDIR/$pkg"
+        cp "$f" "$LICDIR/$pkg/" 2>/dev/null || true
+    done < <(find "$di" -maxdepth 2 -type f \
+                 \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) 2>/dev/null)
+done
+echo "   licenses -> usr/share/licenses/ ($(find "$LICDIR" -type f | wc -l) files)"
+
 echo "== AppRun =="
 cat > "$APPDIR/AppRun" <<'RUN'
 #!/bin/bash

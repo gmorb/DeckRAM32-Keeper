@@ -2,6 +2,11 @@
 
 ## 3.6.2
 
+- Third-party license compliance: added `NOTICE.md` (every bundled library
+  and its license — PySide6 LGPL-3.0, py7zr LGPL-2.1+, MIT/BSD others) and a
+  `licenses/` folder of canonical FSF texts; `assemble.sh` now ships all of
+  them inside the AppImage under `usr/share/licenses/`.
+
 - Fix OLED detection in `image_info()` and `Verify live BIOS`: both judged a
   patched BIOS by the LCD module part numbers (`CAPABLE_MODULE_PREFIXES`), which
   don't match OLED memory — so a correctly-flashed OLED could be misreported as
