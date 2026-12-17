@@ -52,8 +52,8 @@ executing file as program"), click **OK**, then double-click the file to launch.
 Prefer the terminal? `chmod` does the same thing, then run it:
 
 ```sh
-chmod +x DeckRAM32_Keeper-3.5.0-x86_64.AppImage
-./DeckRAM32_Keeper-3.5.0-x86_64.AppImage
+chmod +x DeckRAM32_Keeper-3.6.2-x86_64.AppImage
+./DeckRAM32_Keeper-3.6.2-x86_64.AppImage
 ```
 
 No installation or Python environment is required; the runtime and the patch
@@ -116,10 +116,29 @@ bash build.sh
 
 - Linux-only. The UI is native Qt (PySide6); there is no web server and no
   browser involved.
-- The APCB analysis and modification code is vendored from
+- The APCB read/parse code is vendored from
   [SD-APCB-Tool](https://github.com/djanice1980/SD-APCB-Tool) (MIT).
-- Credits to the maintainers publishing signed 32 GB BIOS images for the Steam
-  Deck community.
+
+## Credits
+
+DeckRAM32 Keeper only ties together work done by the Steam Deck community. All
+credit for the hard parts — the signed BIOS images and the unlocks — goes to:
+
+- **[stanto](https://www.stanto.com/)** — the QA-signed 32 GB BIOS images this
+  app relies on, for both the Steam Deck **LCD** (`F7A0133`) and **OLED**
+  (`F7G0114`), including the Secure Boot and AMD CBS/PBS unlocks.
+- **smokeless** — the CBS/PBS BIOS unlock work (with stanto).
+- **[balika011](https://balika011.hu/deck_32gb/)** — hosted known-good 32 GB
+  images (`F7A0120/0121/0131`, and the DeckHD-screen variant).
+- **[Shade Technik](https://www.shadetechnik.com/)** — the DeckSight-screen
+  32 GB images.
+- **[ryanrudolfoba / SteamDeck-BIOS-Manager](https://github.com/ryanrudolfoba/SteamDeck-BIOS-Manager)**
+  — the reference for flashing signed images with plain `h2offt`.
+- **[djanice1980 / SD-APCB-Tool](https://github.com/djanice1980/SD-APCB-Tool)**
+  — the APCB/SPD read tool vendored here.
+
+Not affiliated with or endorsed by Valve, Insyde, or any of the above. Trademarks
+belong to their owners.
 
 ## Support
 

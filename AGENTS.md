@@ -99,7 +99,11 @@ build/make_manual.py        Renders MANUAL.md -> DeckRAM32-Keeper-Manual.pdf, a
 build/make_banner.py        Generates docs/banner.png (the README banner). Needs
                             Pillow + Inter. Distinct from the Steam art; run it if
                             you restyle the README header.
+build/make_social.py        Generates docs/social-preview.png (1280x640 GitHub
+                            social card). Needs Pillow + Inter. Upload it under
+                            the repo's Settings -> Social preview (browser-only).
 docs/banner.png             README banner (committed asset; make_banner.py).
+docs/social-preview.png     GitHub social preview (committed asset; make_social.py).
 README.md MANUAL.md CHANGELOG.md   MANUAL.md is the source of the PDF manual;
                             keep it current when you change user-facing behaviour.
 ```
