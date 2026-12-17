@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.6.0"
+APP_VERSION  = "3.6.1"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -451,7 +451,7 @@ def fetch_catalog(refresh=False):
                 low = base.lower()
                 if "32gb" not in low.replace("_", "").replace("-", ""):
                     continue
-                if not low.startswith("f7a"):
+                if not (low.startswith("f7a") or low.startswith("f7g")):
                     continue
                 eid = "disc:%s:%s" % (key, base)
                 if eid in seen:

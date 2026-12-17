@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.6.1
+
+- Catalogue refresh scrapes F7G (OLED) files as well as F7A.
+
 ## 3.6.0
 
 - Steam Deck OLED (F7G) support. The downloader now offers OLED 32GB images
