@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+DeckRAM32.AppDir/
+DeckRAM32_Keeper-x86_64.AppImage
+appimagetool
+runtime-x86_64
+*.log

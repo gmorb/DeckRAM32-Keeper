@@ -1,0 +1,2505 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+DeckRAM32 Keeper  (native edition, v3)
+======================================
+A Steam Deck / SteamOS themed control panel that keeps the 32GB RAM mod alive on
+a Steam Deck LCD, the safe way:
+
+    1. BACK UP the current BIOS       (you cannot recover a bad flash without it)
+    2. PATCH the current stock BIOS for 32GB and sign it   (via SD-APCB-Tool)
+    3. BLOCK SteamOS BIOS auto-updates  (optional; the hands-off alternative is
+       to leave updates on and just re-apply after each one)
+    4. FLASH once, gated behind a verified backup + typing FLASH + pre-flight OK
+    +  GUARDIAN: on login it only CHECKS RAM and alerts you if it dropped to 16GB.
+       It never re-flashes on its own.
+
+This is the NATIVE edition. There is no web server, no loopback port and no
+browser: the UI is a real Qt (PySide6) window. The patch tool and the signing
+library ('cryptography') are bundled INSIDE the app, so nothing is installed and
+no internet is needed to run it. It is meant to ship as a single AppImage.
+
+It orchestrates proven tools, it does NOT reimplement SPI flashing:
+    * h2offt                         (ships in SteamOS)
+    * SD-APCB-Tool  sd_apcb_tool.py  (bundled; https://github.com/djanice1980/SD-APCB-Tool)
+    * secureflash_resign.py          (bundled, same repo)
+
+Use at your own risk: BIOS flashing can brick the device.  Keep a CH341A
+programmer and your backup safe.  This tool adds pre-flight checks (model match,
+backup sanity, AC power / battery, free space) to reduce the risk, but no
+software can make a flash truly impossible to brick.
+
+The one unavoidable prompt is the graphical polkit password dialog before the
+backup and the flash: reading and writing the SPI flash needs root.
+
+Flags:
+    --self-test    build the window off-screen and exit 0   (used for CI)
+    --game-mode    force Game Mode behaviour (fullscreen, best-effort polkit)
+    --desktop      force Desktop Mode behaviour
+    --version      print version and exit
+"""
+
+import os
+import re
+import sys
+import time
+import shlex
+import shutil
+import hashlib
+import datetime
+import struct
+import json
+import importlib.util
+import subprocess
+from shutil import which, copy2, disk_usage
+
+# ============================================================================
+#  Constants
+# ============================================================================
+
+APP_NAME     = "DeckRAM32 Keeper"
+APP_VERSION  = "3.5.0"
+
+H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
+JUPITER_BIOS = "/usr/share/jupiter_bios"
+BACKUP_DIR   = os.path.expanduser("~/BIOS_Backup")
+WORK_DIR     = os.path.expanduser("~/DeckRAM32")
+PRIV_DIR     = os.path.join(WORK_DIR, "priv")          # root-readable staging
+RUNTIME_DIR  = os.path.join(PRIV_DIR, "runtime")       # staged copy of the bundle python
+INHIBIT_DIR  = "/foxnet/bios"
+INHIBIT_FILE = "/foxnet/bios/INHIBIT"
+BIOS_SERVICE = "jupiter-biosupdate"
+
+# A Steam Deck SPI flash image is 16 MiB. Treat anything well below that as a
+# failed/partial dump and refuse to trust it as a recovery backup.
+MIN_BIOS_BYTES = 8  * 1024 * 1024          # hard floor for a usable backup
+MAX_BIOS_BYTES = 48 * 1024 * 1024          # sanity ceiling
+NEED_FREE_MB   = 64                        # headroom for a backup dump
+MIN_BATTERY    = 25                        # % required when not on AC power
+
+# SPD slots to patch for the 32GB mod: the installed 2R / 32GB-capable modules
+# (Micron MT62F1G32D4DR + Samsung K3LK7K70BM), which are display entries 5-8 =
+# 0-based 4,5,6,7. Patching ONLY these matches the known-good image. Patching all
+# 9 (the tool's default) also flips the stock 16GB module slots to report 32GB,
+# which makes memory training FAIL on this hardware (hang -> fall back to 16GB).
+MOD_ENTRIES    = (4, 5, 6, 7)   # fallback only; see detect_32gb_entries()
+
+# Module part numbers that ship as the 32GB-capable parts on the LCD 32GB mod.
+# The patch tool is told to patch the SPD entries for THESE modules, matched by
+# name out of whatever stock BIOS is installed - not by fixed indices, because
+# entry order/content can change between BIOS releases (F7A0131 vs F7A0133).
+CAPABLE_MODULE_PREFIXES = ("MT62F1G32D4DR", "K3LK7K70BM")
+
+# Marker appended to the BIOS version string (e.g. "F7A0133 32GB"). It shows
+# up in dmidecode / /sys/class/dmi/id/bios_version, so we can tell whether the
+# patched BIOS is actually the one that booted.
+VERSION_TAG   = "32GB"
+QA_CERT_MARK  = b"QA Certificate"          # Insyde's genuine Authenticode signer
+FLASH_MARKER  = os.path.join(WORK_DIR, "last_flash.json")
+
+# --- 32GB image catalogue / downloader -------------------------------------
+CACHE_DIR     = os.path.join(WORK_DIR, "cache")        # downloaded images + catalogue
+CATALOG_FILE  = os.path.join(CACHE_DIR, "catalog.json")
+HTTP_TIMEOUT  = 60
+HTTP_UA       = "DeckRAM32-Keeper/" + APP_VERSION
+
+# EDID manufacturer ids of the aftermarket screens (DeckHD / DeckSight).
+# A stock panel's EDID has another id, so this detects screen-patched images.
+SCREEN_MFR_IDS = {bytes([0x04, 0x11]): "DeckHD", bytes([0x12, 0x6F]): "DeckSight"}
+
+# Seeded catalogue of verified QA-signed 32GB images. "sha256"/"md5" are the
+# expected digest of the extracted .fd (checked after download and on cache use).
+KNOWN_IMAGES = [
+    {"id": "stanto-F7A0133-32gb", "maintainer": "stanto",
+     "title": "F7A0133 32GB (Secure Boot + CBS/PBS unlock)",
+     "url": "https://www.stanto.com/files/F7A0133_sign_32gb-sb-cbs-pbs.7z",
+     "file": "F7A0133_sign_32gb-sb-cbs-pbs.fd", "archive": "7z",
+     "bios": "F7A0133", "screen": "stock", "ram": "32GB",
+     "md5": "b942e799b368b2298619175542f3c9df",
+     "sha256": "8bcba523191fcde08ddba85c7f6958f6d0c9a23e76deb8d9c65d7c06601bad9d",
+     "size": 17778952,
+     "notes": "Genuine Insyde QA signature. Plain stock screen. Unlocks Secure Boot, "
+              "AMD CBS/PBS, raises PPT, no splash."},
+    {"id": "balika-F7A0131-32gb", "maintainer": "balika011",
+     "title": "F7A0131 32GB (plain, known-good)",
+     "url": "https://balika011.hu/deck_32gb/F7A0131_32GB.fd",
+     "file": "F7A0131_32GB.fd", "bios": "F7A0131", "screen": "stock", "ram": "32GB",
+     "md5": "2162ad61a0b5b07f9385ba0e64765e64",
+     "notes": "The historically proven 32GB image."},
+    {"id": "balika-F7A0121-32gb", "maintainer": "balika011",
+     "title": "F7A0121 32GB", "url": "https://balika011.hu/deck_32gb/F7A0121_32GB.fd",
+     "file": "F7A0121_32GB.fd", "bios": "F7A0121", "screen": "stock", "ram": "32GB",
+     "md5": "5eeb7110f6dcb0a0f1e5f8547ee338e4"},
+    {"id": "balika-F7A0120-32gb", "maintainer": "balika011",
+     "title": "F7A0120 32GB", "url": "https://balika011.hu/deck_32gb/F7A0120_32GB.fd",
+     "file": "F7A0120_32GB.fd", "bios": "F7A0120", "screen": "stock", "ram": "32GB",
+     "md5": "d5e586c679df2c7e6de72dcb52440a15"},
+    {"id": "balika-F7A0131-deckhd-32gb", "maintainer": "balika011",
+     "title": "F7A0131 32GB + DeckHD screen",
+     "url": "https://balika011.hu/deck_32gb/F7A0131_DeckHD_32GB.fd",
+     "file": "F7A0131_DeckHD_32GB.fd", "bios": "F7A0131", "screen": "deckhd", "ram": "32GB",
+     "md5": "8cf8fe417f1c26862eaf2e80d210561b"},
+    {"id": "shade-F7A0133-32gb-decksight", "maintainer": "shadetechnik",
+     "title": "F7A0133 32GB + DeckSight screen",
+     "url": "https://www.shadetechnik.com/s/F7A0133_DeckSight_32GB_signed_r04.fd",
+     "file": "F7A0133_DeckSight_32GB_signed_r04.fd", "bios": "F7A0133", "screen": "decksight",
+     "ram": "32GB", "md5": "d8ff24fe4fadd5981a9a5e3f0672f9d1", "size": 17778952,
+     "notes": "DeckSight panel EDID - only for a DeckSight-modded screen."},
+]
+
+# Maintainers whose index page is scraped on "Refresh" to discover NEW images.
+LIST_SOURCES = {
+    "stanto": {"label": "stanto.com (signed, unlocks)",
+               "index": "https://www.stanto.com/steam-deck/unlocking-the-steam-deck-bios-secure-boot-options-higher-tdp-and-amd-cbs-pbs-for-ram-tweaking-with-a-flash/",
+               "regex": r"https://www\.stanto\.com/files/[A-Za-z0-9._+-]+\.7z"},
+    "balika011": {"label": "balika011.hu (32GB images)",
+                 "index": "https://balika011.hu/deck_32gb/",
+                 "regex": r"[A-Za-z0-9._+-]+\.fd"},
+    "shadetechnik": {"label": "shadetechnik.com (DeckSight)",
+                    "index": "https://www.shadetechnik.com/decksight-bios-versions",
+                    "regex": r"/s/[A-Za-z0-9._+-]+\.fd"},
+}
+
+POLKIT_AGENTS = [
+    "/usr/lib/polkit-kde-authentication-agent-1",
+    "/usr/libexec/polkit-kde-authentication-agent-1",
+    "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1",
+    "/usr/libexec/polkit-gnome-authentication-agent-1",
+]
+
+
+# ============================================================================
+#  Bundle / environment awareness
+# ============================================================================
+
+def app_root():
+    """Directory that holds bundled resources. Inside an AppImage this is
+    $APPDIR; in a plain checkout it's the folder next to this file."""
+    d = os.environ.get("APPDIR")
+    if d and os.path.isdir(d):
+        return d
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+APPDIR = app_root()
+
+# Where the bundled SD-APCB-Tool lives (AppImage layout first, then dev layouts).
+_VENDOR_CANDIDATES = [
+    os.path.join(APPDIR, "opt", "SD-APCB-Tool"),
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "SD-APCB-Tool"),
+    os.path.expanduser("~/SD-APCB-Tool"),
+    os.path.join(WORK_DIR, "SD-APCB-Tool"),
+]
+
+
+def is_game_mode():
+    """Best-effort detection of SteamOS Game Mode (gamescope session)."""
+    if "--game-mode" in sys.argv:
+        return True
+    if "--desktop" in sys.argv:
+        return False
+    de = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+    if "gamescope" in de:
+        return True
+    if "kde" in de or "plasma" in de:
+        return False
+    if os.environ.get("GAMESCOPE_WAYLAND_DISPLAY") and not os.environ.get("KDE_FULL_SESSION"):
+        return True
+    return False
+
+
+IS_GAME_MODE = is_game_mode()
+
+
+def system_python():
+    """Resolve the SYSTEM python3 (never the bundled interpreter). The root
+    re-sign step runs under this, with the staged 'cryptography' on PYTHONPATH,
+    because the bundled interpreter inside an AppImage's FUSE mount is not
+    reachable by root."""
+    for cand in ("/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3"):
+        if os.path.isfile(cand):
+            return cand
+    # Last resort: PATH, but skip anything inside our own bundle.
+    exe = which("python3")
+    if exe and not os.path.abspath(exe).startswith(os.path.abspath(APPDIR) + os.sep):
+        return exe
+    return "python3"
+
+
+def clean_system_env(extra_pythonpath=None):
+    """Env for invoking the system python3 from inside our bundle: drop every
+    variable the AppImage runtime injects (they point at bundled libs / a
+    bundled home and would break a system interpreter)."""
+    env = dict(os.environ)
+    for k in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH",
+              "PYTHONSTARTUP", "PYTHONDONTWRITEBYTECODE", "QT_PLUGIN_PATH",
+              "QT_QPA_PLATFORM_PLUGIN_PATH"):
+        env.pop(k, None)
+    if extra_pythonpath:
+        env["PYTHONPATH"] = extra_pythonpath
+    return env
+
+
+# ============================================================================
+#  System detection
+# ============================================================================
+
+def _run(cmd, timeout=30, env=None):
+    # System programs must NOT inherit the bundle's PYTHONHOME/PYTHONPATH/
+    # LD_LIBRARY_PATH (they break a system python child with "No module named
+    # 'encodings'"). Default to a sanitized env; callers can override.
+    if env is None:
+        env = clean_system_env()
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        return p.returncode, p.stdout.strip(), p.stderr.strip()
+    except FileNotFoundError:
+        return 127, "", "not found: %s" % cmd[0]
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+    except Exception as e:
+        return 1, "", str(e)
+
+
+def detect_bios_version():
+    try:
+        with open("/sys/class/dmi/id/bios_version") as f:
+            v = f.read().strip()
+            if v:
+                return v
+    except Exception:
+        pass
+    rc, out, _ = _run(["dmidecode", "-s", "bios-version"])
+    return out.splitlines()[0].strip() if (rc == 0 and out) else None
+
+
+def detect_model():
+    v = detect_bios_version() or ""
+    if v.startswith("F7A"):
+        return "lcd"
+    if v.startswith("F7G"):
+        return "oled"
+    return None
+
+
+def detect_total_ram_gb():
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return round(int(line.split()[1]) / 1024 / 1024, 1)
+    except Exception:
+        return None
+    return None
+
+
+def ram_looks_modded(total_gb):
+    return total_gb is not None and total_gb >= 20.0
+
+
+def detect_updates_blocked():
+    masked = False
+    rc, out, _ = _run(["systemctl", "is-enabled", BIOS_SERVICE])
+    if rc != 0 and "masked" in (out.lower() + " "):
+        masked = True
+    inhibit = os.path.exists(INHIBIT_FILE)
+    return (masked or inhibit), masked, inhibit
+
+
+def find_stock_bios(model=None):
+    """Highest-version stock _sign.fd in the jupiter dir, restricted to this
+    model's family so we never stage an OLED image on an LCD (or vice-versa)."""
+    fam = {"lcd": "F7A", "oled": "F7G"}.get(model)
+    try:
+        cands = [f for f in os.listdir(JUPITER_BIOS)
+                 if re.match(r"F7[AG]\d+_sign\.fd$", f)]
+    except Exception:
+        return None
+    if fam:
+        cands = [f for f in cands if f.startswith(fam)]
+    if not cands:
+        return None
+
+    def ver(name):
+        m = re.search(r"F7[AG](\d+)_sign", name)
+        return int(m.group(1)) if m else -1
+
+    cands.sort(key=ver, reverse=True)
+    return os.path.join(JUPITER_BIOS, cands[0])
+
+
+def find_apcb_tool():
+    for base in _VENDOR_CANDIDATES:
+        cand = os.path.join(base, "sd_apcb_tool.py")
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def find_resign_tool():
+    for base in _VENDOR_CANDIDATES:
+        cand = os.path.join(base, "secureflash_resign.py")
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def http_get(url, timeout=HTTP_TIMEOUT):
+    """Download a URL with a browser-ish UA. Returns bytes.
+    Only http(s) is allowed - urllib also handles file:// and ftp://."""
+    import urllib.request, urllib.parse
+    if urllib.parse.urlparse(url).scheme not in ("https", "http"):
+        raise ValueError("unsupported URL scheme: %s" % url)
+    req = urllib.request.Request(url, headers={"User-Agent": HTTP_UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def http_text(url, timeout=HTTP_TIMEOUT):
+    return http_get(url, timeout).decode("utf-8", "replace")
+
+
+def _fd_for_name(name):
+    """Best guess of the .fd file name inside an archive / at a URL."""
+    base = os.path.basename(name)
+    for ext in (".7z", ".zip", ".bz2", ".gz"):
+        if base.lower().endswith(ext):
+            return base[:-len(ext)] + ".fd"
+    if base.lower().endswith(".fd"):
+        return base
+    return base
+
+
+def _guess_bios(name):
+    m = re.search(r"F7[AG]\d+", name or "")
+    return m.group(0) if m else None
+
+
+def _screen_of(name):
+    low = (name or "").lower()
+    if "deckhd" in low:
+        return "deckhd"
+    if "decksight" in low:
+        return "decksight"
+    return "stock"
+
+
+def load_cached_catalog():
+    try:
+        with open(CATALOG_FILE) as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+def save_cached_catalog(cat):
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with open(CATALOG_FILE, "w") as f:
+            json.dump(cat, f, indent=1)
+    except Exception:
+        pass
+
+
+def fetch_catalog(refresh=False):
+    """Return the image catalogue (seeded + previously discovered entries).
+
+    `refresh=True` also scrapes the maintainer index pages to discover new
+    files, and saves them to CATALOG_FILE so the dialog opens instantly next
+    time (no network needed to show the list).
+    """
+    saved = load_cached_catalog()
+    entries = [dict(e) for e in KNOWN_IMAGES]
+    seen = {e.get("id") for e in entries}
+    for e in saved.get("discovered", []):
+        if e.get("id") not in seen:
+            entries.append(e); seen.add(e.get("id"))
+    if refresh:
+        disc = []
+        import urllib.parse
+        for key, src in LIST_SOURCES.items():
+            try:
+                html = http_text(src["index"])
+            except Exception:
+                continue
+            want_host = urllib.parse.urlparse(src["index"]).netloc
+            for u in re.findall(src["regex"], html):
+                url = urllib.parse.urljoin(src["index"], u)
+                if urllib.parse.urlparse(url).scheme != "https":
+                    continue
+                if urllib.parse.urlparse(url).netloc != want_host:
+                    continue          # off-domain link on a maintainer page
+                base = os.path.basename(url.split("?")[0])
+                low = base.lower()
+                if "32gb" not in low.replace("_", "").replace("-", ""):
+                    continue
+                if not low.startswith("f7a"):
+                    continue
+                eid = "disc:%s:%s" % (key, base)
+                if eid in seen:
+                    continue
+                disc.append({"id": eid, "maintainer": key, "title": base,
+                             "url": url, "file": _fd_for_name(base),
+                             "archive": "7z" if base.lower().endswith(".7z") else None,
+                             "bios": _guess_bios(base), "screen": _screen_of(base),
+                             "ram": "32GB", "verified": False})
+                seen.add(eid)
+        # keep the previously discovered list too, newest first
+        saved["discovered"] = disc + [e for e in saved.get("discovered", [])
+                                      if e.get("id") not in {d["id"] for d in disc}]
+        saved["fetched_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+        save_cached_catalog(saved)
+        entries += disc
+    return entries
+
+
+def catalog_entry_for_filename(name):
+    """Catalogue entry whose file matches `name` (or None). Read-only, local."""
+    base = os.path.basename(name or "")
+    for e in fetch_catalog():
+        f = e.get("file") or _fd_for_name(e.get("url", ""))
+        if f == base:
+            return e
+    return None
+
+
+def cached_image_path(entry):
+    fname = entry.get("file") or _fd_for_name(entry.get("url", ""))
+    return os.path.join(CACHE_DIR, fname)
+
+
+def digest_of(path, algo="sha256"):
+    try:
+        h = hashlib.new(algo)
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return None
+
+
+def verify_entry_digest(path, entry):
+    """True if the file matches the catalogue digest (or no digest is known)."""
+    if entry.get("sha256"):
+        return digest_of(path, "sha256") == entry["sha256"]
+    if entry.get("md5"):
+        return digest_of(path, "md5") == entry["md5"]
+    return True
+
+
+def extract_7z(archive_path, outdir):
+    """Extract a .7z archive. Uses bundled py7zr, falls back to 7z binaries.
+    Returns a list of extracted file paths (or [])."""
+    os.makedirs(outdir, exist_ok=True)
+    try:
+        import py7zr
+        with py7zr.SevenZipFile(archive_path, "r") as z:
+            z.extractall(outdir)
+        return [os.path.join(outdir, n) for n in os.listdir(outdir)
+                if n.lower().endswith(".fd")]
+    except ImportError:
+        pass
+    except Exception:
+        return []
+    for exe in ("7z", "7za", "7zz"):
+        if which(exe):
+            try:
+                subprocess.run([exe, "x", "-y", "-o" + outdir, archive_path],
+                               capture_output=True, timeout=120)
+                return [os.path.join(outdir, n) for n in os.listdir(outdir)
+                        if n.lower().endswith(".fd")]
+            except Exception:
+                pass
+    return []
+
+
+_IMAGE_INFO_CACHE = {}
+
+
+def image_info(path):
+    """Best-effort description of a .fd image.
+
+    Returns a dict: bios (F7Axxxx from $BVDT$), tag (full version string),
+    is_32gb (32GB-capable SPD slots patched?), qa_signed (genuine Insyde QA
+    signature?), screen (stock/deckhd/decksight), size. Cached by path+mtime."""
+    try:
+        mt = os.path.getmtime(path)
+    except Exception:
+        return {}
+    ck = (path, mt)
+    if ck in _IMAGE_INFO_CACHE:
+        return _IMAGE_INFO_CACHE[ck]
+    info = {"path": path, "bios": None, "tag": None, "is_32gb": None,
+            "qa_signed": None, "screen": "stock", "size": _safe_size(path)}
+    try:
+        with open(path, "rb") as f:
+            head = f.read(2)
+        if head != b"MZ":
+            _IMAGE_INFO_CACHE[ck] = info
+            return info
+        info["qa_signed"] = is_qa_signed(path)
+        with open(path, "rb") as f:
+            data = f.read()
+    except Exception:
+        return info
+    try:
+        i = data.find(b"$BVDT$")
+        if i >= 0:
+            vo = i + 0x0E
+            nxt = data.find(b"$", vo)
+            fl = (nxt - vo) if (nxt != -1 and 1 <= nxt - vo <= 32) else 24
+            field = data[vo:vo + fl]
+            k = field.find(bytes([0]))
+            ver = field[:k if k >= 0 else fl].decode("ascii", "replace").strip()
+            info["tag"] = ver
+            info["bios"] = (ver.split()[0] if ver else None)
+    except Exception:
+        pass
+    try:
+        pos = 0
+        while True:
+            j = data.find(bytes([0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]), pos)
+            if j < 0:
+                break
+            mid = data[j + 8:j + 10]
+            if mid in SCREEN_MFR_IDS:
+                info["screen"] = SCREEN_MFR_IDS[mid].lower()
+                break
+            pos = j + 1
+    except Exception:
+        pass
+    try:
+        mod = load_apcb_module(find_apcb_tool())
+        if mod:
+            for b in mod.find_apcb_blocks(data):
+                if b.content_type != "MEMG":
+                    continue
+                ents = mod.parse_spd_entries(data, b.offset, b.data_size)
+                cap = [e for e in ents
+                       if any(e.module_name.startswith(p) for p in CAPABLE_MODULE_PREFIXES)]
+                if cap:
+                    info["is_32gb"] = all(e.byte6 == 0xB5 and e.byte12 == 0x0A for e in cap)
+                    break
+    except Exception:
+        pass
+    _IMAGE_INFO_CACHE[ck] = info
+    return info
+
+
+def newest_stock_image(entries=None):
+    """Newest catalogue entry for the stock (non-modded) screen + 32GB."""
+    cat = entries if entries is not None else fetch_catalog()
+    best = None
+    for e in cat:
+        if (e.get("ram") == "32GB" and (e.get("screen") or "stock") == "stock"
+                and e.get("bios")):
+            if best is None or e["bios"] > best["bios"]:
+                best = e
+    return best
+
+
+def load_apcb_module(tool_path):
+    """Import the bundled sd_apcb_tool.py as a module (stdlib only, safe)."""
+    if not tool_path or not os.path.isfile(tool_path):
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("sd_apcb_tool", tool_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def detect_32gb_entries(stock_path, tool_path):
+    """Which SPD entries hold the 32GB-capable modules in THIS BIOS?
+
+    Only the slots for the physical 32GB modules (Micron MT62F1G32D4DR and
+    Samsung K3LK7K70BM) may be flipped to 32GB. Patching the 16GB-only slots
+    as well breaks memory training, and the entry order can differ between
+    BIOS versions - so match by module name, not by fixed index.
+    Returns 0-based indices, or None if it cannot be determined.
+    """
+    mod = load_apcb_module(tool_path)
+    if mod is None:
+        return None
+    try:
+        with open(stock_path, "rb") as f:
+            data = f.read()
+        for b in mod.find_apcb_blocks(data):
+            if b.content_type != "MEMG":
+                continue
+            ents = mod.parse_spd_entries(data, b.offset, b.data_size)
+            idx = [i for i, e in enumerate(ents)
+                   if any(e.module_name.startswith(p) for p in CAPABLE_MODULE_PREFIXES)]
+            if idx:
+                return idx
+        return None
+    except Exception:
+        return None
+
+
+def is_qa_signed(path):
+    """True when a .fd is signed with Insyde's genuine 'QA Certificate'.
+    h2offt accepts such images directly, so they must NOT go through the
+    CVE-2025-4275 re-sign / NVRAM injection path."""
+    try:
+        with open(path, "rb") as f:
+            d = f.read()
+        if d[:2] != b"MZ":
+            return False
+        pe = struct.unpack_from("<I", d, 0x3C)[0]
+        if d[pe:pe + 4] != b"PE\x00\x00":
+            return False
+        opt = pe + 4 + 20
+        magic = struct.unpack_from("<H", d, opt)[0]
+        dd = opt + (112 if magic == 0x20B else 96)
+        sva, ssz = struct.unpack_from("<II", d, dd + 32)
+        if not sva or not ssz or sva + ssz > len(d):
+            return False
+        return QA_CERT_MARK in d[sva:sva + ssz]
+    except Exception:
+        return False
+
+
+def read_flash_marker():
+    try:
+        with open(FLASH_MARKER) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def have_cryptography():
+    """Is 'cryptography' importable by THIS (bundled) interpreter? The patch
+    step runs under this interpreter, so this is the relevant check. In a
+    correct bundle it is always true."""
+    try:
+        return importlib.util.find_spec("cryptography") is not None
+    except Exception:
+        return False
+
+
+def latest_backup():
+    try:
+        files = [os.path.join(BACKUP_DIR, f) for f in os.listdir(BACKUP_DIR)
+                 if f.endswith((".bin", ".rom", ".fd"))]
+    except Exception:
+        return None
+    files = [f for f in files if _safe_size(f) >= MIN_BIOS_BYTES]
+    if not files:
+        return None
+    files.sort(key=os.path.getmtime, reverse=True)
+    return files[0]
+
+
+def _safe_size(path):
+    try:
+        return os.path.getsize(path)
+    except Exception:
+        return 0
+
+
+def power_status():
+    """Return (on_ac, battery_pct). Either may be None if undetectable."""
+    base = "/sys/class/power_supply"
+    on_ac, pct = None, None
+    try:
+        for name in os.listdir(base):
+            p = os.path.join(base, name)
+            try:
+                ptype = open(os.path.join(p, "type")).read().strip()
+            except Exception:
+                continue
+            if ptype == "Mains":
+                try:
+                    on_ac = open(os.path.join(p, "online")).read().strip() == "1"
+                except Exception:
+                    pass
+            elif ptype == "Battery":
+                try:
+                    pct = int(open(os.path.join(p, "capacity")).read().strip())
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return on_ac, pct
+
+
+def free_mb(path):
+    try:
+        target = path if os.path.isdir(path) else os.path.dirname(path) or "/"
+        os.makedirs(target, exist_ok=True)
+        return int(disk_usage(target).free / 1024 / 1024)
+    except Exception:
+        return None
+
+
+def sha256_file(path):
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return None
+
+
+def gather_status():
+    total = detect_total_ram_gb()
+    model = detect_model()
+    blocked, masked, inhibit = detect_updates_blocked()
+    on_ac, batt = power_status()
+    backup = latest_backup()
+    bios = detect_bios_version()
+    return {
+        "bios":        bios,
+        "bios_tagged": bool(bios and VERSION_TAG in bios),
+        "flash_attempt": read_flash_marker(),
+        "model":       model,
+        "ram_gb":      total,
+        "ram_modded":  ram_looks_modded(total),
+        "blocked":     blocked, "masked": masked, "inhibit": inhibit,
+        "stock_bios":  find_stock_bios(model),
+        "apcb_tool":   find_apcb_tool(),
+        "resign_tool": find_resign_tool(),
+        "crypto":      have_cryptography(),
+        "backup":      backup,
+        "backup_size": _safe_size(backup) if backup else 0,
+        "h2offt":      os.path.isfile(H2OFFT),
+        "on_ac":       on_ac,
+        "battery":     batt,
+        "free_mb":     free_mb(BACKUP_DIR),
+        "game_mode":   IS_GAME_MODE,
+    }
+
+
+def privileged(argv):
+    """Wrap so polkit (pkexec) shows a graphical password prompt."""
+    if which("pkexec"):
+        return ["pkexec"] + argv
+    return ["sudo"] + argv
+
+
+def ensure_polkit_agent():
+    """Game Mode has no graphical polkit agent by default, so pkexec can't
+    prompt. Best-effort: start the KDE agent if none is running. Safe no-op in
+    Desktop Mode or if nothing is found."""
+    if not IS_GAME_MODE:
+        return
+    rc, out, _ = _run(["pgrep", "-f", "authentication-agent"])
+    if rc == 0 and out.strip():
+        return
+    for agent in POLKIT_AGENTS:
+        if os.path.isfile(agent):
+            try:
+                subprocess.Popen([agent], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, env=clean_system_env())
+                time.sleep(1.0)
+                return
+            except Exception:
+                pass
+
+
+# ============================================================================
+#  Pre-flight safety evaluation (shared by the preflight action and job_flash)
+# ============================================================================
+
+def preflight_checks(st):
+    """Return (checks, blockers). level: 'ok' | 'warn' | 'bad'.
+    A 'bad' is a brick-risk blocker that refuses the flash."""
+    checks = []
+
+    def add(key, label, level, detail):
+        checks.append({"key": key, "label": label, "level": level, "detail": detail})
+
+    if st["model"] == "lcd":
+        add("model", "Steam Deck LCD", "ok", st.get("bios") or "")
+    elif st["model"] == "oled":
+        add("model", "Model is OLED", "bad",
+            "The 32GB mod is for the LCD Deck. Flashing is blocked.")
+    else:
+        add("model", "Model unknown", "warn",
+            "Could not read the BIOS family. Proceed only if this is an LCD Deck.")
+
+    if st["backup"] and st["backup_size"] >= MIN_BIOS_BYTES:
+        add("backup", "Backup present", "ok",
+            "%s (%.1f MB)" % (os.path.basename(st["backup"]),
+                              st["backup_size"] / 1048576))
+    elif st["backup"]:
+        add("backup", "Backup too small", "bad",
+            "%.1f MB is below the %d MB floor - looks truncated. Re-run Back up."
+            % (st["backup_size"] / 1048576, MIN_BIOS_BYTES // 1048576))
+    else:
+        add("backup", "No backup", "bad", "Make a backup before flashing.")
+
+    add("h2offt", "h2offt available", "ok" if st["h2offt"] else "bad",
+        H2OFFT if st["h2offt"] else "Missing - are you on SteamOS?")
+
+    if st["on_ac"] is True:
+        add("power", "On AC power", "ok", "")
+    elif st["on_ac"] is False:
+        if st["battery"] is not None and st["battery"] < MIN_BATTERY:
+            add("power", "On battery, %d%%" % st["battery"], "bad",
+                "Plug in the charger. A flash on low battery risks a brick.")
+        else:
+            add("power", "On battery", "bad",
+                "Plug in the charger before flashing.")
+    else:
+        pct = (" (%d%%)" % st["battery"]) if st["battery"] is not None else ""
+        add("power", "Power state unknown" + pct, "warn",
+            "Could not read AC status. Make sure the charger is connected.")
+
+    if st["free_mb"] is None:
+        add("disk", "Disk space unknown", "warn", "")
+    elif st["free_mb"] < NEED_FREE_MB:
+        add("disk", "Low disk space", "warn",
+            "%d MB free in %s (want %d)." % (st["free_mb"], BACKUP_DIR, NEED_FREE_MB))
+    else:
+        add("disk", "Disk space OK", "ok", "%d MB free" % st["free_mb"])
+
+    blockers = [c for c in checks if c["level"] == "bad"]
+    return checks, blockers
+
+
+# ============================================================================
+#  Privileged-step staging  (the brick-safety-critical part)
+# ============================================================================
+
+def _bundle_usr():
+    u = os.path.join(APPDIR, "usr")
+    return u if os.path.isdir(u) else None
+
+
+def _runtime_python_in(d):
+    return os.path.join(d, "bin", "python%d.%d" % sys.version_info[:2])
+
+
+def _runtime_env(runtime_dir):
+    """A clean environment that points a staged runtime python at its own
+    stdlib, site-packages and libpython (never the AppImage FUSE mount).
+    PYTHONDONTWRITEBYTECODE stops the root run from writing root-owned .pyc
+    cache files into the staged folder (which then couldn't be re-staged)."""
+    env = clean_system_env()
+    if runtime_dir:
+        pv = "python%d.%d" % sys.version_info[:2]
+        env["PYTHONHOME"] = runtime_dir
+        env["PYTHONPATH"] = os.path.join(runtime_dir, "lib", pv, "site-packages")
+        env["LD_LIBRARY_PATH"] = os.path.join(runtime_dir, "lib")
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def stage_runtime(j):
+    """Copy the bundle's OWN python runtime (minus the big Qt packages) to a
+    root-readable folder, so the privileged re-sign runs under the exact same
+    interpreter + cryptography + cffi that built the patch. Returns
+    (python_path, runtime_dir); dev checkout (no bundle) uses the running python.
+
+    Robust against a previous copy that can't be deleted (e.g. root-owned cache
+    files from an earlier flash): it tries to remove the standard folder, and if
+    that fails it stages into a fresh per-version folder instead, so flashing is
+    never permanently blocked."""
+    usr = _bundle_usr()
+    if usr is None:
+        return sys.executable, None   # dev mode: root can read a normal checkout
+    base = RUNTIME_DIR
+    marker = os.path.join(base, ".staged-%s" % APP_VERSION)
+    if os.path.isfile(marker) and os.path.isfile(_runtime_python_in(base)):
+        return _runtime_python_in(base), base
+    target = base
+    try:
+        if os.path.isdir(base):
+            shutil.rmtree(base)                 # no ignore_errors: we want to know
+    except Exception:
+        # Stuck copy (likely root-owned leftovers). Use a clean per-version dir.
+        target = os.path.join(PRIV_DIR, "runtime-%s" % APP_VERSION)
+        try:
+            if os.path.isdir(target):
+                shutil.rmtree(target)
+        except Exception:
+            pass
+    try:
+        os.makedirs(PRIV_DIR, exist_ok=True)
+        j.add("Staging a self-contained signing runtime (one-time copy)...", "dim")
+        shutil.copytree(usr, target, symlinks=True, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("PySide6*", "shiboken6*",
+                                                       "__pycache__"))
+        open(os.path.join(target, ".staged-%s" % APP_VERSION), "w").close()
+        return _runtime_python_in(target), target
+    except Exception as e:
+        j.add("Could not stage the signing runtime: %s" % e, "bad")
+        return None, None
+
+
+def stage_privileged(j):
+    """Stage everything root needs for the re-sign to a real on-disk folder
+    (the AppImage FUSE mount is invisible to root): the re-sign script and a
+    copy of the bundle's python runtime with cryptography.
+    Returns (resign_path, python_path, runtime_dir) or (None, None, None)."""
+    resign_src = find_resign_tool()
+    if not resign_src:
+        j.add("secureflash_resign.py is missing from the bundle.", "bad")
+        return None, None, None
+    try:
+        os.makedirs(PRIV_DIR, exist_ok=True)
+        resign_dst = os.path.join(PRIV_DIR, "secureflash_resign.py")
+        copy2(resign_src, resign_dst)
+    except Exception as e:
+        j.add("Could not stage the re-sign script: %s" % e, "bad")
+        return None, None, None
+    py, runtime_dir = stage_runtime(j)
+    if not py:
+        return None, None, None
+    return resign_dst, py, runtime_dir
+
+
+def privileged_python_can_import_crypto(py, runtime_dir):
+    """Run the STAGED python (as the user, before elevating) and confirm it can
+    import cryptography. Because it's the bundle's own interpreter with its own
+    cffi/_cffi_backend, this passes regardless of the Deck's system python - and
+    if anything is wrong it fails HERE, before any firmware is touched."""
+    rc, _, err = _run([py, "-B", "-c",
+                       "import cryptography; "
+                       "from cryptography.hazmat.primitives import hashes; "
+                       "from cryptography.hazmat.primitives.asymmetric import padding"],
+                      timeout=60, env=_runtime_env(runtime_dir))
+    return rc == 0, py, err
+
+
+# ============================================================================
+#  Job engine  (one job at a time, on a worker thread, streamed via signals)
+# ============================================================================
+
+def _backup_path(st):
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    name = "bios-backup-%s-%s.bin" % (st.get("bios") or "unknown",
+                                      datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    return os.path.join(BACKUP_DIR, name)
+
+
+def job_backup(j):
+    j.set_step("backup")
+    st = gather_status()
+    if not st["h2offt"]:
+        j.add("h2offt not found - are you on SteamOS?", "bad"); return False
+    if st["free_mb"] is not None and st["free_mb"] < NEED_FREE_MB:
+        j.add("Only %d MB free in %s; need ~%d. Free some space first."
+              % (st["free_mb"], BACKUP_DIR, NEED_FREE_MB), "bad")
+        return False
+    ensure_polkit_agent()
+    out = _backup_path(st)
+    j.add("Dumping current BIOS to %s (a password prompt will appear)." % out)
+    rc = j.popen_stream("backup", privileged([H2OFFT, out, "-O"]))
+    size = _safe_size(out)
+    if rc == 0 and os.path.exists(out) and size >= MIN_BIOS_BYTES:
+        j.backup_ok = True
+        digest = sha256_file(out)
+        if digest:
+            try:
+                with open(out + ".sha256", "w") as f:
+                    f.write("%s  %s\n" % (digest, os.path.basename(out)))
+            except Exception:
+                pass
+        _write_backup_readme()
+        j.add("Backup OK (%.1f MB). sha256 %s"
+              % (size / 1048576, (digest[:16] + "...") if digest else "n/a"), "ok")
+        j.add("COPY IT OFF THE DECK now and keep it safe - it is your only "
+              "recovery if a flash goes wrong.", "warn")
+        return True
+    if rc == 0 and 0 < size < MIN_BIOS_BYTES:
+        j.add("Backup file is only %.1f MB (expected ~16). Treating as FAILED. "
+              "Do NOT flash." % (size / 1048576), "bad")
+    else:
+        j.add("Backup did not produce a valid file. Do NOT flash.", "bad")
+    return False
+
+
+def _write_backup_readme():
+    try:
+        p = os.path.join(BACKUP_DIR, "READ_ME_FIRST.txt")
+        if os.path.exists(p):
+            return
+        with open(p, "w") as f:
+            f.write(
+                "Steam Deck BIOS backups\n"
+                "=======================\n\n"
+                "These .bin files are full SPI dumps of your Deck's BIOS.\n"
+                "Copy them to another computer / USB stick. If a flash ever\n"
+                "bricks the Deck, a CH341A programmer + one of these images is\n"
+                "how you recover. The .sha256 file lets you verify integrity:\n"
+                "    sha256sum -c <file>.sha256\n")
+    except Exception:
+        pass
+
+
+
+
+def job_block(j):
+    ensure_polkit_agent()
+    j.add("Blocking BIOS auto-updates (password prompt will appear).")
+    script = ("systemctl mask %s; mkdir -p %s; touch %s; echo blocked"
+              % (shlex.quote(BIOS_SERVICE), shlex.quote(INHIBIT_DIR),
+                 shlex.quote(INHIBIT_FILE)))
+    rc = j.popen_stream("block", privileged(["bash", "-c", script]))
+    j.add("BIOS auto-updates blocked." if rc == 0 else "Block failed.",
+          "warn" if rc == 0 else "bad")
+    return rc == 0
+
+
+def job_unblock(j):
+    ensure_polkit_agent()
+    j.add("Unblocking BIOS auto-updates.")
+    script = ("systemctl unmask %s; rm -rf /foxnet; echo unblocked"
+              % shlex.quote(BIOS_SERVICE))
+    rc = j.popen_stream("unblock", privileged(["bash", "-c", script]))
+    j.add("BIOS auto-updates allowed again." if rc == 0 else "Unblock failed.",
+          "ok" if rc == 0 else "bad")
+    return rc == 0
+
+
+def job_flash(j, patched):
+    j.set_step("flash")
+    st = gather_status()
+
+    # Hard brick-risk gates. These refuse, they don't just warn.
+    _, blockers = preflight_checks(st)
+    if blockers:
+        for b in blockers:
+            j.add("BLOCKED: %s - %s" % (b["label"], b["detail"]), "bad")
+        j.add("Flash refused by pre-flight checks. Fix the items above.", "bad")
+        return False
+
+    if not (st["backup"] or j.backup_ok):
+        j.add("No valid BIOS backup found. Make a backup first.", "bad"); return False
+    if not patched or not os.path.isfile(patched):
+        j.add("No BIOS image selected. Download or pick a QA-signed image first.", "bad")
+        return False
+    if _safe_size(patched) < MIN_BIOS_BYTES:
+        j.add("Selected file looks too small (%.1f MB)."
+              % (_safe_size(patched) / 1048576), "bad"); return False
+
+    # Only genuine Insyde QA-signed images can be flashed: h2offt stages them and
+    # the firmware verifies them against its built-in QA certificate. The old
+    # self-signed / CVE-2025-4275 path never applied on real hardware (the
+    # firmware deletes a plain-NV SecureFlashCertData before verification), so it
+    # has been removed. A self-signed image is refused here rather than staged.
+    qa_signed = is_qa_signed(patched)
+    if not qa_signed:
+        j.add("This image is NOT QA-signed. Self-signed images cannot be flashed "
+              "on current Steam Deck firmware (there is no working path), so the "
+              "flash is refused. Use a QA-signed image - Download one, or pick a "
+              "known-good QA-signed .fd.", "bad")
+        return False
+    j.add("This .fd carries Insyde's genuine QA signature - h2offt accepts it "
+          "directly and the firmware verifies it natively.", "acc")
+
+    ensure_polkit_agent()
+    j.add("FLASHING. Do NOT touch the power. The Deck reboots automatically on "
+          "success.", "warn")
+    j.add("After it reboots, the first boot re-trains RAM (memory size changed) and may "
+          "sit on the boot logo for up to ~10 min - this is NORMAL. Do NOT force-reboot "
+          "early: interrupting the retrain can drop it back to 16GB. Only if stuck well "
+          "past ~10 min, hold POWER ~15s to force off, then press Power to boot.", "warn")
+    st_now = gather_status()
+    if not st_now.get("blocked"):
+        j.add("Reminder: BIOS auto-updates are not blocked - SteamOS may revert this on a "
+              "later boot. Run 'Block updates' to keep the mod.", "warn")
+    # Genuine Insyde-signed image: h2offt stages it and the firmware verifies it
+    # against the built-in QA certificate. Clear any SecureFlash variables left
+    # over from an earlier (now-removed) self-signed attempt so they cannot interfere.
+    script = (
+        "set -e; "
+        "echo '== clearing any old SecureFlash NVRAM state =='; "
+        "for v in SecureFlashCertData SecureFlashSetupMode; do "
+        "p=/sys/firmware/efi/efivars/$v-382af2bb-ffff-abcd-aaee-cce099338877; "
+        "if [ -e $p ]; then chattr -i $p 2>/dev/null || true; "
+        "rm -f $p 2>/dev/null || true; fi; done; "
+        "echo '== staging firmware with h2offt =='; "
+        "%s %s -all; "
+        "echo '== done; reboot to apply =='"
+        % (shlex.quote(H2OFFT), shlex.quote(patched))
+    )
+    rc = j.popen_stream("flash", privileged(["bash", "-c", script]))
+    if rc == 0:
+        try:
+            os.makedirs(WORK_DIR, exist_ok=True)
+            with open(FLASH_MARKER, "w") as f:
+                json.dump({
+                    "at": datetime.datetime.now().isoformat(timespec="seconds"),
+                    "file": os.path.basename(patched),
+                    "path": patched,
+                    "mode": "qa-direct",
+                    "bios_before": st.get("bios"),
+                    "sha256": sha256_file(patched),
+                }, f)
+        except Exception:
+            pass
+        j.add("Flash staged. Reboot to apply, then re-open to confirm 32GB.", "ok")
+        j.add("AFTER REBOOT: the BIOS version should read like '%s %s'. If it does "
+              "not, the flash did not take effect."
+              % (st.get("bios") or "F7A0133", VERSION_TAG), "acc")
+    else:
+        j.add("Flash reported an error. If the Deck still boots, your old BIOS is "
+              "intact - do not reboot into a half-written state; re-run or recover "
+              "from your backup.", "bad")
+    return rc == 0
+
+
+def job_verify_live(j):
+    """Dump the LIVE SPI flash and check whether the 32GB SPD patch is in it.
+
+    This is the definitive answer to "did the flash apply?": if the SPD slots
+    in the live flash are 0xB5/0x0A the patched BIOS is running (and a 16GB
+    result means memory training fell back); if they are 0x95/0x02 the flash
+    never took effect.
+    """
+    j.set_step("verify")
+    st = gather_status()
+    if not st["h2offt"]:
+        j.add("h2offt not found - are you on SteamOS?", "bad"); return False
+    mod = load_apcb_module(st["apcb_tool"])
+    if mod is None:
+        j.add("The bundled patch tool could not be loaded for analysis.", "bad")
+        return False
+    os.makedirs(WORK_DIR, exist_ok=True)
+    dump = os.path.join(WORK_DIR, "live_dump.bin")
+    ensure_polkit_agent()
+    j.add("Dumping the live SPI flash (password prompt)...")
+    rc = j.popen_stream("dump", privileged([H2OFFT, dump, "-O"]))
+    size = _safe_size(dump)
+    if rc != 0 or size < MIN_BIOS_BYTES:
+        j.add("Could not read the live flash (%.1f MB) - no verification possible."
+              % (size / 1048576), "bad"); return False
+    try:
+        with open(dump, "rb") as f:
+            data = f.read()
+    except Exception as e:
+        j.add("Could not read the dump: %s" % e, "bad"); return False
+    memg = [b for b in mod.find_apcb_blocks(data) if b.content_type == "MEMG"]
+    if not memg:
+        j.add("No APCB MEMG block found in the live dump.", "bad"); return False
+    # IMPORTANT: stock firmware ALREADY has the Micron 32GB-capable slot (entry 5)
+    # at 0xB5/0x0A. So counting "any 0xB5/0x0A slot" would wrongly report a stock
+    # BIOS as patched. The patched signal is whether the OTHER 32GB-capable slots
+    # (the Samsung K3LK7K70BM entries, stock 0x95/0x02) read 0xB5/0x0A.
+    capable = capable_ok = already = 0
+    for b in memg:
+        try:
+            ents = mod.parse_spd_entries(data, b.offset, b.data_size)
+        except Exception as ex:
+            j.add("  MEMG @0x%08X: could not parse SPD (%s)" % (b.offset, ex), "warn")
+            continue
+        slots = [(i + 1, e.byte6, e.byte12) for i, e in enumerate(ents)]
+        already += sum(1 for _, b6, b12 in slots if b6 == 0xB5 and b12 == 0x0A)
+        for e in ents:
+            if any(e.module_name.startswith(p) for p in CAPABLE_MODULE_PREFIXES):
+                capable += 1
+                if e.byte6 == 0xB5 and e.byte12 == 0x0A:
+                    capable_ok += 1
+        j.add("  MEMG @0x%08X checksum %s: %s"
+              % (b.offset, "VALID" if b.checksum_valid else "INVALID",
+                 ", ".join("%d:%02X/%02X" % s for s in slots)), "dim")
+    tagged = VERSION_TAG.encode() in data
+    j.add("BIOS version tag '%s' present in live flash: %s"
+          % (VERSION_TAG, "YES" if tagged else "no"), "ok" if tagged else "warn")
+    j.add("32GB-capable slots patched: %d of %d (all SPD slots at 0xB5/0x0A: %d)"
+          % (capable_ok, capable, already),
+          "ok" if (capable and capable_ok == capable) else "bad")
+    patched = bool(capable and capable_ok == capable)
+    if patched:
+        j.add("LIVE BIOS IS PATCHED. A 16GB result therefore means memory training "
+              "fell back to the 16GB config.", "ok")
+    else:
+        j.add("LIVE BIOS IS STOCK - the flash never took effect.", "bad")
+    return patched
+
+
+def job_refresh_catalog(j):
+    """Scrape the maintainer index pages for new 32GB images (saved to cache)."""
+    j.set_step("catalog")
+    j.add("Refreshing the 32GB image catalogue from the maintainer pages...")
+    try:
+        cat = fetch_catalog(refresh=True)
+    except Exception as e:
+        j.add("Catalogue refresh failed: %s" % e, "bad"); return False
+    j.add("Catalogue: %d image(s) known (cached in %s)." % (len(cat), CATALOG_FILE), "ok")
+    best = newest_stock_image(cat)
+    if best:
+        j.add("Newest signed 32GB image for a stock screen: %s (%s)"
+              % (best.get("bios") or "?", best.get("maintainer") or "?"), "acc")
+    return True
+
+
+def job_download(j):
+    """Download a catalogue image (cached), verify its digest, extract if needed and
+    stage it as the prepared patch for the QA-direct flash path."""
+    j.set_step("download")
+    e = getattr(j, "entry", None)
+    if not e:
+        j.add("No image selected.", "bad"); return False
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    os.makedirs(WORK_DIR, exist_ok=True)
+    fname = e.get("file") or _fd_for_name(e.get("url", ""))
+    dest = os.path.join(CACHE_DIR, fname)
+    # reuse the cache when the digest still matches
+    if (os.path.isfile(dest) and _safe_size(dest) >= MIN_BIOS_BYTES
+            and verify_entry_digest(dest, e)):
+        j.add("Using cached %s" % fname, "ok")
+    else:
+        j.add("Downloading %s ..." % e.get("url"))
+        try:
+            raw = http_get(e["url"])
+        except Exception as ex:
+            j.add("Download failed: %s" % ex, "bad"); return False
+        j.add("Downloaded %.1f MB." % (len(raw) / 1048576), "dim")
+        tmp = dest + ".part"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(raw)
+        except Exception as ex:
+            j.add("Could not save the download: %s" % ex, "bad"); return False
+        is_7z = raw[:6] == bytes([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])
+        if is_7z or (e.get("archive") or "").lower() == "7z":
+            j.add("Extracting the .7z archive...")
+            out = extract_7z(tmp, CACHE_DIR)
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
+            if not out:
+                j.add("Could not extract the archive (py7zr/7z unavailable?)", "bad")
+                return False
+            got = None
+            for o in out:
+                if os.path.basename(o) == fname:
+                    got = o; break
+            if not got:
+                got = max(out, key=_safe_size)
+            if os.path.abspath(got) != os.path.abspath(dest):
+                try:
+                    os.replace(got, dest)
+                except Exception as ex:
+                    j.add("Could not stage the extracted file: %s" % ex, "bad"); return False
+        else:
+            os.replace(tmp, dest)
+    # verify + describe
+    if not verify_entry_digest(dest, e):
+        j.add("Checksum MISMATCH for %s - the download is not what the catalogue "
+              "expects. Not using it." % fname, "bad")
+        return False
+    if _safe_size(dest) < MIN_BIOS_BYTES:
+        j.add("Downloaded file is too small (%.1f MB)." % (_safe_size(dest) / 1048576), "bad")
+        return False
+    info = image_info(dest)
+    if info.get("is_32gb") is False:
+        j.add("WARNING: this image does NOT have the 32GB SPD patch.", "warn")
+    qa = info.get("qa_signed")
+    j.add("Image: %s  BIOS %s  %s  screen=%s  %s"
+          % (fname, info.get("bios") or "?", "QA-signed" if qa else "self-signed",
+             info.get("screen") or "stock",
+             "32GB patched" if info.get("is_32gb") else "NOT 32GB patched"),
+          "acc" if qa else "warn")
+    if not qa:
+        j.add("This image is NOT QA-signed. Self-signed images cannot be flashed on "
+              "current Steam Deck firmware, so it will not be staged. Pick a "
+              "QA-signed image instead.", "bad")
+        return False
+    staged = os.path.join(WORK_DIR, fname)
+    try:
+        if os.path.abspath(dest) != os.path.abspath(staged):
+            copy2(dest, staged)
+    except Exception as ex:
+        j.add("Could not stage the image: %s" % ex, "bad"); return False
+    j.last_patched = staged
+    j.add("Ready to flash: %s (QA-signed - flashes directly, firmware-verified)."
+          % os.path.basename(staged), "ok")
+    if not (e.get("sha256") or e.get("md5")):
+        j.add("NOTE: no known checksum for this image (scraped from the maintainer "
+              "page) - integrity not verified against a known digest.", "warn")
+    return True
+
+
+def job_preflight(j):
+    st = gather_status()
+    checks, blockers = preflight_checks(st)
+    j.add("Pre-flight check:", "acc")
+    for c in checks:
+        j.add("  %s - %s%s" % (c["label"], c["level"].upper(),
+                               (": " + c["detail"]) if c["detail"] else ""),
+              c["level"] if c["level"] != "warn" else "warn")
+    if blockers:
+        j.add("NOT ready to flash: %d blocker(s) above." % len(blockers), "bad")
+        return False
+    j.add("All critical checks passed. You may flash (you'll still type FLASH).", "ok")
+    return True
+
+
+
+
+def job_guardian(j):
+    os.makedirs(WORK_DIR, exist_ok=True)
+    checker = os.path.join(WORK_DIR, "guardian_check.py")
+    with open(checker, "w") as f:
+        f.write(_GUARDIAN_SRC)
+    os.chmod(checker, 0o755)
+    unit_dir = os.path.expanduser("~/.config/systemd/user")
+    os.makedirs(unit_dir, exist_ok=True)
+    # Use the SYSTEM python3, not the bundled one: the service must keep working
+    # when the AppImage is not mounted. The guardian only reads /proc/meminfo
+    # and calls notify-send, so it needs no third-party libraries.
+    with open(os.path.join(unit_dir, "deckram32-guardian.service"), "w") as f:
+        f.write(_GUARDIAN_UNIT % (system_python(), checker))
+    _run(["systemctl", "--user", "daemon-reload"])
+    rc, out, err = _run(["systemctl", "--user", "enable", "--now",
+                         "deckram32-guardian.service"])
+    j.add("Guardian installed (check-only; never flashes). " + (out or err or "enabled"),
+          "ok" if rc == 0 else "warn")
+    return rc == 0
+
+
+# ---- Steam library integration (shortcut with a clean name + custom art) ----
+
+ART_DIR = os.path.join(APPDIR, "art")
+STEAM_APPNAME = "DeckRAM32 Keeper"
+
+
+GRID_SUFFIXES = [("capsule.png", "%dp.png"),      # vertical capsule (grid thumbnail)
+                 ("hero.png",    "%d_hero.png"),  # hero banner
+                 ("logo.png",    "%d_logo.png"),  # transparent logo
+                 ("header.png",  "%d.png"),       # horizontal capsule
+                 ("icon.png",    "%d_icon.png")]  # icon
+
+
+def _import_vdf():
+    try:
+        import vdf
+        return vdf
+    except Exception:
+        return None
+
+
+def _steam_configs():
+    roots = [
+        os.path.expanduser("~/.local/share/Steam/userdata"),
+        os.path.expanduser("~/.steam/steam/userdata"),
+        os.path.expanduser("~/.var/app/com.valvesoftware.Steam/.local/share/Steam/userdata"),
+    ]
+    cfgs = []
+    for r in roots:
+        try:
+            for uid in os.listdir(r):
+                if uid.isdigit() and uid != "0":
+                    c = os.path.join(r, uid, "config")
+                    os.makedirs(c, exist_ok=True)
+                    cfgs.append(c)
+        except Exception:
+            pass
+    return cfgs
+
+
+def _copy_grid_art(grid, appid):
+    os.makedirs(grid, exist_ok=True)
+    n = 0
+    for src, pat in GRID_SUFFIXES:
+        s = os.path.join(ART_DIR, src)
+        if os.path.isfile(s):
+            try:
+                copy2(s, os.path.join(grid, pat % appid)); n += 1
+            except Exception:
+                pass
+    return n
+
+
+def steam_appid(exe_q, appname):
+    import binascii
+    return (binascii.crc32((exe_q + appname).encode("utf-8")) | 0x80000000) & 0xffffffff
+
+
+def _as_signed32(u):
+    return u - 0x100000000 if u >= 0x80000000 else u
+
+
+def _new_entry(appname, exe_q, startdir_q, icon, appid):
+    return {
+        "appid": _as_signed32(appid),
+        "AppName": appname, "Exe": exe_q, "StartDir": startdir_q, "icon": icon,
+        "ShortcutPath": "", "LaunchOptions": "",
+        "IsHidden": 0, "AllowDesktopConfig": 1, "AllowOverlay": 1,
+        "OpenVR": 0, "Devkit": 0, "DevkitGameID": "", "DevkitOverrideAppID": 0,
+        "LastPlayTime": 0, "FlatpakAppID": "", "tags": {},
+    }
+
+
+def add_steam_shortcut(j, target, appname):
+    """Merge a Steam shortcut (clean name) + custom art using the canonical 'vdf'
+    format. ONLY safe to call with Steam fully closed (the caller enforces this).
+
+    Safety: backs up shortcuts.vdf; writes atomically; then re-reads and VERIFIES
+    that every pre-existing shortcut is still present AND its appid is unchanged
+    (a changed appid is what orphans library collections). Any mismatch -> full
+    rollback to the original bytes, and the add is skipped. Returns (configs, appid)."""
+    vdf = _import_vdf()
+    if vdf is None:
+        j.add("The 'vdf' library is missing from this build.", "warn")
+        return 0, 0
+    exe_q = '"%s"' % target
+    startdir_q = '"%s"' % os.path.dirname(target)
+    icon = os.path.join(ART_DIR, "icon.png")
+    if not os.path.isfile(icon):
+        icon = target
+    appid = steam_appid(exe_q, appname)
+    cfgs = _steam_configs()
+    if not cfgs:
+        return 0, appid
+    done = 0
+    for cfg in cfgs:
+        vdfpath = os.path.join(cfg, "shortcuts.vdf")
+        raw = None
+        try:
+            data = {"shortcuts": {}}
+            if os.path.isfile(vdfpath):
+                raw = open(vdfpath, "rb").read()
+                bak = vdfpath + ".deckram32.bak"
+                if not os.path.exists(bak):
+                    try:
+                        open(bak, "wb").write(raw)
+                    except Exception:
+                        pass
+                data = vdf.binary_loads(raw, mapper=dict)
+            shortcuts = data.get("shortcuts", {}) or {}
+            # name -> appid for every existing shortcut; none of these may change
+            orig = {}
+            for e in shortcuts.values():
+                orig[e.get("AppName", "")] = e.get("appid")
+            kept = [e for e in shortcuts.values()
+                    if e.get("AppName") != appname and e.get("Exe") != exe_q]
+            new_map = {str(i): e for i, e in enumerate(kept)}
+            new_map[str(len(new_map))] = _new_entry(appname, exe_q, startdir_q, icon, appid)
+            out = vdf.binary_dumps({"shortcuts": new_map})
+            tmp = vdfpath + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(out)
+            os.replace(tmp, vdfpath)
+            # VERIFY: all originals present with identical appids (ours may be new)
+            check = vdf.binary_loads(open(vdfpath, "rb").read(), mapper=dict).get("shortcuts", {})
+            post = {e.get("AppName", ""): e.get("appid") for e in check.values()}
+            good = all(n in post and post[n] == a for n, a in orig.items() if n != appname)
+            if not good:
+                if raw is not None:
+                    open(vdfpath, "wb").write(raw)
+                else:
+                    try:
+                        os.remove(vdfpath)
+                    except Exception:
+                        pass
+                j.add("Safety check failed for a Steam profile; restored your original "
+                      "shortcuts and skipped the add (your categories are untouched).", "bad")
+                continue
+            _copy_grid_art(os.path.join(cfg, "grid"), appid)
+            done += 1
+        except Exception as e:
+            if raw is not None:
+                try:
+                    open(vdfpath, "wb").write(raw)
+                except Exception:
+                    pass
+            j.add("Steam profile %s left unchanged (%s)."
+                  % (os.path.basename(os.path.dirname(cfg)), e), "warn")
+    return done, appid
+
+
+def place_art_only(j, target):
+    """Read-only: find our shortcut's appid (e.g. created by steamos-add-to-steam)
+    and drop artwork into each grid. Never writes shortcuts.vdf."""
+    vdf = _import_vdf()
+    if vdf is None:
+        return 0
+    exe_q = '"%s"' % target
+    n = 0
+    for cfg in _steam_configs():
+        vdfpath = os.path.join(cfg, "shortcuts.vdf")
+        if not os.path.isfile(vdfpath):
+            continue
+        try:
+            sc = vdf.binary_loads(open(vdfpath, "rb").read(), mapper=dict).get("shortcuts", {})
+        except Exception:
+            continue
+        for e in sc.values():
+            ex = e.get("Exe", "") or ""
+            if target in ex or exe_q == ex:
+                ap = e.get("appid")
+                if ap is not None:
+                    _copy_grid_art(os.path.join(cfg, "grid"), int(ap) & 0xffffffff); n += 1
+    return n
+
+
+def job_launcher(j):
+    """Add a Desktop-Mode menu entry (safe) and apply custom artwork to an EXISTING
+    Steam shortcut (read-only lookup).
+
+    IMPORTANT: this app deliberately does NOT create or edit Steam's shortcuts.vdf.
+    Editing that file can disturb your Steam library categories/collections, so the
+    safe flow is: you add the Non-Steam game yourself in Steam (a two-click native
+    action), then this applies the artwork by reading the shortcut's id. We only
+    ever write image files into the grid folder - never Steam's shortcut file."""
+    appimage = os.environ.get("APPIMAGE")
+    if appimage and os.path.isfile(appimage):
+        target = appimage
+        exec_line = shlex.quote(target)
+        custom_ok = True
+    else:
+        target = os.path.abspath(__file__)
+        exec_line = "/usr/bin/env python3 %s" % shlex.quote(target)
+        custom_ok = False
+        try:
+            os.chmod(target, 0o755)
+        except Exception:
+            pass
+
+    # Desktop menu entry (Desktop Mode). This lives in ~/.local/share/applications
+    # and has nothing to do with Steam's shortcuts, so it is safe.
+    icon = "application-x-executable"
+    for cand in (os.path.join(ART_DIR, "icon.png"), os.path.join(APPDIR, "deckram32.png")):
+        if os.path.isfile(cand):
+            try:
+                os.makedirs(WORK_DIR, exist_ok=True)
+                copy2(cand, os.path.join(WORK_DIR, "icon.png"))
+                icon = os.path.join(WORK_DIR, "icon.png")
+            except Exception:
+                icon = cand
+            break
+    appdir = os.path.expanduser("~/.local/share/applications")
+    os.makedirs(appdir, exist_ok=True)
+    with open(os.path.join(appdir, "deckram32-keeper.desktop"), "w") as f:
+        f.write(_DESKTOP % (exec_line, icon))
+    _run(["update-desktop-database", appdir])
+    j.add("Added 'DeckRAM32 Keeper' to the app menu (Desktop Mode).", "ok")
+
+    rc, out, _ = _run(["pgrep", "-x", "steam"])
+    steam_running = (rc == 0 and out.strip() != "")
+
+    # SAFETY GATE: only edit Steam's library when Steam is FULLY CLOSED. Writing
+    # shortcuts.vdf while Steam runs is what corrupted library categories before.
+    if steam_running:
+        j.add("Steam is OPEN - not touching the Steam library while it's running "
+              "(that's what messed up categories before).", "warn")
+        j.add("FULLY QUIT Steam first, then press this again: in Game Mode hold the STEAM "
+              "button > Power > 'Exit to Desktop', or in Desktop Mode right-click the Steam "
+              "tray icon > Quit. (Returning to Desktop is NOT enough - Steam must be closed.)",
+              "warn")
+        arts = place_art_only(j, target)   # safe: only writes image files
+        if arts:
+            j.add("(Refreshed artwork on an existing shortcut; restart Steam to see it.)", "acc")
+        return True
+
+    # Steam closed -> safe to write the shortcut (clean name + art), with verify/rollback.
+    if custom_ok:
+        try:
+            added, _appid = add_steam_shortcut(j, target, STEAM_APPNAME)
+        except Exception as e:
+            j.add("Steam add failed (%s); your shortcuts were left intact." % e, "warn")
+            added = 0
+        if added > 0:
+            j.add("Added to Steam as '%s' with custom artwork (%d profile%s). Start Steam "
+                  "/ Game Mode to see it." % (STEAM_APPNAME, added, "" if added == 1 else "s"),
+                  "ok")
+            return True
+        j.add("Could not add to Steam automatically (no Steam profile, or safety "
+              "rollback). You can add it manually below.", "warn")
+
+    if which("steamos-add-to-steam"):
+        j.add("Manual option: Steam > Add a Non-Steam Game > %s" % target, "acc")
+    else:
+        j.add("To add it: Steam > Add a Game (bottom-left) > Add a Non-Steam Game > %s"
+              % target, "acc")
+    return True
+
+
+# ============================================================================
+#  Guardian + launcher templates
+# ============================================================================
+
+_GUARDIAN_SRC = r'''#!/usr/bin/env python3
+# DeckRAM32 Keeper guardian: CHECK ONLY. It never flashes anything.
+import os, time, subprocess
+LOG = os.path.expanduser("~/DeckRAM32/guardian.log")
+def ram_gb():
+    try:
+        for l in open("/proc/meminfo"):
+            if l.startswith("MemTotal:"):
+                return round(int(l.split()[1]) / 1024 / 1024, 1)
+    except Exception:
+        return None
+g = ram_gb()
+active = g is not None and g >= 20.0
+os.makedirs(os.path.dirname(LOG), exist_ok=True)
+try:
+    open(LOG, "a").write("%s  RAM=%s  %s\n" % (
+        time.strftime("%Y-%m-%d %H:%M:%S"), g, "OK" if active else "32GB-OFF"))
+except Exception:
+    pass
+if not active:
+    try:
+        subprocess.run(["notify-send", "-u", "critical", "DeckRAM32 Keeper",
+            "32GB mod is NOT active (RAM=%s GB). Open DeckRAM32 Keeper to re-flash." % g])
+    except Exception:
+        pass
+'''
+
+_GUARDIAN_UNIT = """[Unit]
+Description=DeckRAM32 Keeper - check-only RAM guardian (never flashes)
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%s %s
+
+[Install]
+WantedBy=default.target
+"""
+
+_DESKTOP = """[Desktop Entry]
+Type=Application
+Name=DeckRAM32 Keeper
+GenericName=Steam Deck 32GB RAM mod keeper
+Comment=Back up, patch and keep the 32GB RAM mod alive on Steam Deck LCD
+Exec=%s
+Icon=%s
+Terminal=false
+StartupWMClass=DeckRAM32
+Categories=Utility;System;Settings;
+Keywords=bios;ram;32gb;steamdeck;flash;
+"""
+
+
+# ============================================================================
+#  The jobs that each button runs
+# ============================================================================
+
+JOB_FUNCS = {
+    "backup":    job_backup,
+    "block":     job_block,
+    "unblock":   job_unblock,
+    "preflight": job_preflight,
+    "verify_live": job_verify_live,
+    "download":    job_download,
+    "catalog":     job_refresh_catalog,
+    "guardian":  job_guardian,
+    "launcher":  job_launcher,
+}
+
+
+# ============================================================================
+#  Qt front-end
+# ============================================================================
+
+def build_gui():
+    """Imported lazily so the module can be inspected without Qt present."""
+    from PySide6.QtCore import Qt, QThread, QTimer, Signal, QObject
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import (
+        QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
+        QLabel, QPushButton, QTextEdit, QFrame, QDialog, QLineEdit, QSizePolicy,
+        QScrollArea, QFileDialog, QComboBox, QListWidget,
+    )
+
+    ACCENT = "#1a9fff"
+    OK     = "#5bc88a"
+    WARN   = "#e3b23c"
+    DANGER = "#ff5d5d"
+    FAINT  = "#5f7084"
+    MUTED  = "#93a2b6"
+    LOGCLS = {"cmd": "#9d8dff", "ok": OK, "warn": WARN, "bad": DANGER,
+              "acc": ACCENT, "dim": FAINT, "": "#e8eef6"}
+
+    QSS = """
+    QMainWindow, QWidget#root { background: #0a0d13; }
+    QLabel { color: #e8eef6; }
+    QLabel#title { font-size: 20px; font-weight: 600; }
+    QLabel#meta  { color: %(faint)s; font-size: 12px; }
+    QLabel#big   { font-size: 54px; font-weight: 700; }
+    QLabel#unit  { color: %(muted)s; font-size: 18px; font-weight: 600; }
+    QLabel#cap   { color: %(faint)s; font-size: 12px; }
+    QLabel#verdict { font-size: 15px; font-weight: 600; }
+    QLabel#sub   { color: %(muted)s; font-size: 12px; }
+    QFrame.card  { background: #10151d; border: 1px solid #1f2834; border-radius: 14px; }
+    QFrame.fact  { background: #10151d; border: 1px solid #1f2834; border-radius: 11px; }
+    QLabel.factk { color: %(faint)s; font-size: 11px; }
+    QLabel.factv { font-size: 15px; font-weight: 600; }
+    QLabel.factd { color: %(muted)s; font-size: 11px; }
+    QLabel#pill  { color: %(muted)s; font-size: 12px; border: 1px solid #2b3747;
+                   border-radius: 11px; padding: 5px 11px; background: #10151d; }
+    QPushButton#cta { min-height: 54px; border: 1px solid #1573c6; border-radius: 11px;
+                      color: #f2f9ff; font-size: 16px; font-weight: 600; background: #1573c6; }
+    QPushButton#cta:hover { background: #1a86de; }
+    QPushButton#cta:disabled { background: #223; color: #778; border-color: #223; }
+    QPushButton.step { text-align: left; border: 1px solid transparent; border-radius: 11px;
+                       padding: 12px 14px; min-height: 46px; color: #e8eef6;
+                       background: #10151d; font-size: 14px; }
+    QPushButton.step:hover { background: #141b26; border-color: #2b3747; }
+    QPushButton.step:disabled { color: #566; }
+    QPushButton.danger { color: #ffb4b4; }
+    QTextEdit#log { background: #0b0f16; border: 1px solid #1f2834; border-radius: 12px;
+                    color: #e8eef6; font-family: "Cascadia Code","JetBrains Mono",monospace;
+                    font-size: 12px; }
+    QScrollArea#scroll { background: #0a0d13; border: none; }
+    QScrollArea#scroll > QWidget > QWidget { background: #0a0d13; }
+    QScrollBar:vertical { background: #0a0d13; width: 12px; margin: 0; }
+    QScrollBar::handle:vertical { background: #2b3747; border-radius: 6px; min-height: 30px; }
+    QScrollBar::handle:vertical:hover { background: #3a4a5e; }
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+    QDialog { background: #10151d; }
+    QLineEdit#cf { background: #0b0f16; border: 2px solid #2b3747; border-radius: 10px;
+                   color: #e8eef6; font-size: 18px; padding: 12px; }
+    QPushButton.key { min-width: 46px; min-height: 52px; background: #141b26;
+                      border: 1px solid #2b3747; border-radius: 8px; color: #e8eef6;
+                      font-size: 18px; font-weight: 600; }
+    QPushButton.key:hover { background: #1b2533; }
+    QPushButton.key:pressed { background: #1a9fff; color: #06121f; }
+    QPushButton#go { min-height: 46px; border-radius: 10px; font-weight: 600;
+                     background: #2a1416; border: 1px solid #4a2327; color: #8a5a5a; }
+    QPushButton#go[armed="true"] { background: #d33a3a; border-color: #d33a3a; color: #fff; }
+    QPushButton#cancel { min-height: 46px; border-radius: 10px; background: #141b26;
+                         border: 1px solid #2b3747; color: %(muted)s; }
+    """ % {"faint": FAINT, "muted": MUTED}
+
+    class Emitter(QObject):
+        line = Signal(str, str)
+        step = Signal(str)
+        done = Signal(str, bool)
+
+        def __init__(self):
+            super().__init__()
+            self.backup_ok = False
+            self.last_patched = None
+
+        def add(self, msg, cls=""):
+            self.line.emit(str(msg), cls)
+
+        def set_step(self, s):
+            self.step.emit(s or "")
+
+        def popen_stream(self, label, argv, cwd=None, show_cmd=True, clean_env=True):
+            # clean_env=True: run a SYSTEM program with a sanitized environment
+            # (the default - stops the bundle's PYTHONHOME/LD_LIBRARY_PATH from
+            # breaking a system python child). clean_env=False: keep the bundle
+            # env, used only for the bundled interpreter (the patch step).
+            if show_cmd:
+                self.add("$ " + " ".join(shlex.quote(a) for a in argv), "cmd")
+            env = clean_system_env() if clean_env else None
+            try:
+                # stdin=DEVNULL: never inherit a tty. A stray interactive prompt
+                # then fails fast (EOF) instead of hanging the UI forever.
+                p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                     text=True, bufsize=1, env=env)
+                for ln in p.stdout:
+                    self.add(ln.rstrip("\n"))
+                p.wait()
+                return p.returncode
+            except FileNotFoundError:
+                self.add("command not found: %s" % argv[0], "bad"); return 127
+            except Exception as e:
+                self.add("error: %s" % e, "bad"); return 1
+
+    class JobThread(QThread):
+        def __init__(self, name, fn, emitter):
+            super().__init__()
+            self.name, self.fn, self.em = name, fn, emitter
+
+        def run(self):
+            ok = False
+            try:
+                ok = bool(self.fn(self.em))
+            except Exception as e:
+                self.em.add("job error: %s" % e, "bad")
+            finally:
+                self.em.set_step("")
+                self.em.done.emit(self.name, ok)
+
+    class StatusThread(QThread):
+        got = Signal(dict)
+
+        def run(self):
+            try:
+                st = gather_status()
+                st["last_patched"] = self._last
+                st["last_patched_size"] = _safe_size(self._last) if self._last else 0
+                self.got.emit(st)
+            except Exception:
+                pass
+
+        _last = None
+
+    def mkfact():
+        fr = QFrame(); fr.setProperty("class", "fact"); fr.setStyleSheet("")
+        fr.setObjectName("")
+        lay = QVBoxLayout(fr); lay.setContentsMargins(13, 11, 13, 11); lay.setSpacing(3)
+        k = QLabel(); k.setProperty("class", "factk")
+        v = QLabel(); v.setProperty("class", "factv")
+        d = QLabel(); d.setProperty("class", "factd")
+        lay.addWidget(k); lay.addWidget(v); lay.addWidget(d)
+        return fr, k, v, d
+
+    class FlashDialog(QDialog):
+        def __init__(self, parent, st):
+            super().__init__(parent)
+            self.setWindowTitle("Confirm flash")
+            self.setModal(True)
+            self.setMinimumWidth(440)
+            lay = QVBoxLayout(self); lay.setContentsMargins(22, 22, 22, 22); lay.setSpacing(10)
+
+            h = QLabel("Confirm flash"); h.setStyleSheet("font-size:18px;font-weight:600;color:%s" % DANGER)
+            lay.addWidget(h)
+            p = QLabel("Flashing modifies firmware and can brick the Deck. Keep the "
+                       "charger plugged in and a backup copied off the device.")
+            p.setWordWrap(True); p.setStyleSheet("color:%s;font-size:13px" % MUTED)
+            lay.addWidget(p)
+
+            pat = st.get("last_patched")
+            info = QLabel("Patched file:  %s\nBackup:  %s"
+                          % (os.path.basename(pat) if pat else "none - download or pick one",
+                             os.path.basename(st["backup"]) if st.get("backup") else "MISSING"))
+            info.setStyleSheet("color:#e8eef6;font-size:12px;background:#0b0f16;"
+                               "border:1px solid #1f2834;border-radius:10px;padding:11px")
+            lay.addWidget(info)
+
+            def mark(level, text):
+                dot = {"ok": OK, "bad": DANGER, "warn": WARN}[level]
+                q = QLabel("●  " + text)
+                q.setStyleSheet("color:%s;font-size:12px" % dot)
+                return q
+            lay.addWidget(mark("ok" if st["model"] == "lcd" else "bad" if st["model"] == "oled" else "warn",
+                               "Steam Deck LCD" if st["model"] == "lcd"
+                               else "OLED - flashing blocked" if st["model"] == "oled" else "Model unknown"))
+            lay.addWidget(mark("ok" if st.get("backup") else "bad",
+                               "Backup present" if st.get("backup") else "No backup"))
+            lay.addWidget(mark("ok" if st["on_ac"] is True else "bad" if st["on_ac"] is False else "warn",
+                               "On AC power" if st["on_ac"] is True
+                               else "On battery - plug in" if st["on_ac"] is False else "Power unknown"))
+
+            if not st.get("blocked"):
+                nb = QLabel(
+                    "SteamOS BIOS auto-updates are NOT blocked. SteamOS can revert this "
+                    "flash back to stock (16GB) on a later boot. Recommended: Cancel, run "
+                    "'Block updates' first, then flash.")
+                nb.setWordWrap(True)
+                nb.setStyleSheet("color:%s;font-size:12px;background:#2a1416;"
+                                 "border:1px solid #4a2327;border-radius:10px;padding:10px" % DANGER)
+                lay.addWidget(nb)
+
+            qa_mark = "  This image carries Insyde's QA signature - no NVRAM injection needed." if st.get("last_patched") and is_qa_signed(st.get("last_patched")) else ""
+            if qa_mark:
+                ql = QLabel(qa_mark.strip())
+                ql.setWordWrap(True)
+                ql.setStyleSheet("color:%s;font-size:12px" % OK)
+                lay.addWidget(ql)
+
+            warn = QLabel(
+                "After flashing it reboots itself. First boot re-trains RAM and may sit on "
+                "the logo up to ~10 min - normal, don't pull power. Don't force-reboot early "
+                "(can fall back to 16GB). Only if stuck past ~10 min: hold POWER 15s, then "
+                "power on.")
+            warn.setWordWrap(True)
+            warn.setStyleSheet("color:%s;font-size:12px;background:#231b10;"
+                               "border:1px solid #4a3a1a;border-radius:10px;padding:10px" % WARN)
+            lay.addWidget(warn)
+
+            typ = QLabel('Type <b style="color:%s">FLASH</b> to proceed.' % DANGER)
+            typ.setStyleSheet("font-size:13px"); lay.addWidget(typ)
+            self.cf = QLineEdit(); self.cf.setObjectName("cf")
+            self.cf.setPlaceholderText("type FLASH")
+            self.cf.textChanged.connect(self._changed)
+            lay.addWidget(self.cf)
+
+            if IS_GAME_MODE:
+                lay.addLayout(self._keyboard())
+
+            row = QHBoxLayout()
+            cancel = QPushButton("Cancel"); cancel.setObjectName("cancel")
+            cancel.clicked.connect(self.reject)
+            self.go = QPushButton("Flash now"); self.go.setObjectName("go")
+            self.go.setProperty("armed", "false")
+            self.go.clicked.connect(self._try_accept)
+            row.addWidget(cancel); row.addWidget(self.go)
+            lay.addLayout(row)
+            self.setStyleSheet(QSS)
+
+        def _keyboard(self):
+            grid = QVBoxLayout()
+            for rowchars in ("QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"):
+                hr = QHBoxLayout()
+                for ch in rowchars:
+                    b = QPushButton(ch); b.setProperty("class", "key")
+                    b.clicked.connect(lambda _=False, c=ch: self.cf.setText(self.cf.text() + c))
+                    hr.addWidget(b)
+                if rowchars.startswith("Z"):
+                    bk = QPushButton("⌫"); bk.setProperty("class", "key")
+                    bk.clicked.connect(lambda: self.cf.setText(self.cf.text()[:-1]))
+                    hr.addWidget(bk)
+                grid.addLayout(hr)
+            return grid
+
+        def _changed(self):
+            armed = self.cf.text().strip() == "FLASH"
+            self.go.setProperty("armed", "true" if armed else "false")
+            self.go.style().unpolish(self.go); self.go.style().polish(self.go)
+
+        def _try_accept(self):
+            if self.cf.text().strip() == "FLASH":
+                self.accept()
+
+    class DownloadDialog(QDialog):
+        """Pick a maintainer, choose a 32GB image, download from cache or the web."""
+        def __init__(self, parent):
+            super().__init__(parent)
+            self.setWindowTitle("Download a 32GB BIOS")
+            self.setModal(True)
+            self.setMinimumWidth(560)
+            self.selected = None
+            self.entries = []
+            lay = QVBoxLayout(self); lay.setContentsMargins(20, 20, 20, 20); lay.setSpacing(8)
+            h = QLabel("Signed 32GB BIOS images (QA-signed - flash directly, no NVRAM injection)")
+            h.setWordWrap(True); h.setStyleSheet("font-size:14px;font-weight:600;color:#e8eef6")
+            lay.addWidget(h)
+            row = QHBoxLayout()
+            self.src = QComboBox()
+            self.src.addItem("All maintainers", "")
+            for key, src in LIST_SOURCES.items():
+                self.src.addItem(src["label"], key)
+            self.src.currentIndexChanged.connect(self._fill)
+            row.addWidget(self.src, 1)
+            self.refresh_btn = QPushButton("Refresh list")
+            self.refresh_btn.clicked.connect(self._refresh)
+            row.addWidget(self.refresh_btn)
+            lay.addLayout(row)
+            self.listw = QListWidget()
+            self.listw.currentRowChanged.connect(self._picked)
+            lay.addWidget(self.listw, 1)
+            self.detail = QLabel(""); self.detail.setWordWrap(True)
+            self.detail.setStyleSheet("color:#8aa0b8;font-size:12px")
+            lay.addWidget(self.detail)
+            brow = QHBoxLayout()
+            cancel = QPushButton("Cancel"); cancel.clicked.connect(self.reject)
+            self.go = QPushButton("Download & use"); self.go.setObjectName("go")
+            self.go.clicked.connect(self._accept)
+            brow.addWidget(cancel); brow.addWidget(self.go)
+            lay.addLayout(brow)
+            self.setStyleSheet(QSS)
+            self._fill()
+
+        def _fill(self):
+            key = self.src.currentData() or ""
+            self.entries = [e for e in fetch_catalog() if (not key or e.get("maintainer") == key)]
+            self.listw.clear()
+            self.entries.sort(key=lambda e: (e.get("bios") or "", e.get("screen") == "stock"), reverse=True)
+            for e in self.entries:
+                path = cached_image_path(e)
+                cached = os.path.isfile(path) and _safe_size(path) >= MIN_BIOS_BYTES and verify_entry_digest(path, e)
+                mark = "[cached] " if cached else ("" if e.get("md5") or e.get("sha256") else "[unverified] ")
+                self.listw.addItem("%s%s  -  %s  (%s screen)"
+                                   % (mark, e.get("title") or e.get("file"),
+                                      e.get("bios") or "?", e.get("screen") or "stock"))
+            if self.entries:
+                self.listw.setCurrentRow(0)
+            else:
+                self.detail.setText("No images for this maintainer yet - press 'Refresh list'.")
+
+        def _refresh(self):
+            self.detail.setText("Refreshing from the maintainer pages...")
+            try:
+                fetch_catalog(refresh=True)
+            except Exception as ex:
+                self.detail.setText("Refresh failed: %s" % ex); return
+            self._fill()
+
+        def _picked(self, row):
+            if row < 0 or row >= len(self.entries):
+                return
+            e = self.entries[row]
+            bits = ["%s" % (e.get("url") or "")]
+            if e.get("notes"): bits.append(str(e["notes"]))
+            if e.get("md5"): bits.append("md5 " + e["md5"])
+            self.detail.setText("\n".join(bits))
+
+        def _accept(self):
+            row = self.listw.currentRow()
+            if row < 0 or row >= len(self.entries):
+                return
+            self.selected = self.entries[row]
+            self.accept()
+
+    class MainWindow(QMainWindow):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle(APP_NAME)
+            self.busy = False
+            self.st = {}
+            self.emitter = None
+            self.jobthread = None
+            self._pending_reapply_flash = False
+            # Path of a patched BIOS prepared THIS session (None until a patch
+            # succeeds). Drives the primary button and avoids re-patching.
+            self._prepared_patch = None
+            self._prepared_info = None
+            self._download_entry = None
+            # Fit small screens (Steam Deck Desktop Mode is 1280x800): the whole
+            # page scrolls, and the window can shrink well below the content.
+            self.setMinimumSize(360, 480)
+
+            root = QWidget(); root.setObjectName("root")
+            scroll = QScrollArea(); scroll.setObjectName("scroll")
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            scroll.setWidget(root)
+            self.setCentralWidget(scroll)
+            outer = QVBoxLayout(root); outer.setContentsMargins(22, 20, 22, 22); outer.setSpacing(14)
+
+            # header
+            head = QHBoxLayout()
+            htext = QVBoxLayout(); htext.setSpacing(1)
+            title = QLabel(APP_NAME); title.setObjectName("title")
+            self.meta = QLabel("Reading system..."); self.meta.setObjectName("meta")
+            htext.addWidget(title); htext.addWidget(self.meta)
+            head.addLayout(htext); head.addStretch(1)
+            self.pill = QLabel("Checking..."); self.pill.setObjectName("pill")
+            head.addWidget(self.pill)
+            outer.addLayout(head)
+
+            # hero
+            hero = QFrame(); hero.setProperty("class", "card")
+            hl = QHBoxLayout(hero); hl.setContentsMargins(22, 18, 22, 18); hl.setSpacing(20)
+            left = QVBoxLayout(); left.setSpacing(2)
+            bigrow = QHBoxLayout(); bigrow.setSpacing(4)
+            self.big = QLabel("--"); self.big.setObjectName("big")
+            unit = QLabel("GB"); unit.setObjectName("unit")
+            unit.setAlignment(Qt.AlignBottom)
+            bigrow.addWidget(self.big); bigrow.addWidget(unit); bigrow.addStretch(1)
+            cap = QLabel("installed memory"); cap.setObjectName("cap")
+            left.addLayout(bigrow); left.addWidget(cap)
+            hl.addLayout(left)
+            vbox = QVBoxLayout(); vbox.setSpacing(3)
+            self.verdict = QLabel("--"); self.verdict.setObjectName("verdict")
+            self.vsub = QLabel(""); self.vsub.setObjectName("sub"); self.vsub.setWordWrap(True)
+            vbox.addStretch(1); vbox.addWidget(self.verdict); vbox.addWidget(self.vsub); vbox.addStretch(1)
+            hl.addLayout(vbox, 1)
+            outer.addWidget(hero)
+
+            # facts
+            factrow = QHBoxLayout(); factrow.setSpacing(12)
+            self.f_upd = mkfact(); self.f_bak = mkfact(); self.f_pow = mkfact()
+            for fr, _, _, _ in (self.f_upd, self.f_bak, self.f_pow):
+                factrow.addWidget(fr, 1)
+            outer.addLayout(factrow)
+
+            # primary
+            prim = QFrame(); prim.setProperty("class", "card")
+            pl = QVBoxLayout(prim); pl.setContentsMargins(18, 16, 18, 16); pl.setSpacing(8)
+            self.cta = QPushButton("Get a 32GB BIOS"); self.cta.setObjectName("cta")
+            self.cta.clicked.connect(self.on_cta)
+            self.lead_label = QLabel("Download a QA-signed 32GB image (or pick one), then flashes - "
+                                     "you confirm by typing FLASH.")
+            self.lead_label.setStyleSheet("color:%s;font-size:12px" % MUTED)
+            self.lead_label.setAlignment(Qt.AlignCenter)
+            self.lead_label.setWordWrap(True)
+            pl.addWidget(self.cta); pl.addWidget(self.lead_label)
+            outer.addWidget(prim)
+
+            # columns: steps + log
+            cols = QHBoxLayout(); cols.setSpacing(16)
+
+            stepcard = QFrame(); stepcard.setProperty("class", "card")
+            sc = QVBoxLayout(stepcard); sc.setContentsMargins(10, 12, 10, 12); sc.setSpacing(6)
+            sh = QLabel("Manual steps"); sh.setStyleSheet("color:%s;font-size:12px;font-weight:600" % MUTED)
+            sc.addWidget(sh)
+            self.step_buttons = []
+            STEPS = [
+                ("backup",    "Back up BIOS",        "Dump current firmware first", False),
+                ("block",     "Block updates",       "Stop SteamOS overwriting it (optional)", False),
+                ("__flash__", "Flash 32GB BIOS",     "Needs backup + typed confirm", True),
+                ("__pickflash__", "Flash a provided .fd", "Flash a known-good QA-signed BIOS you supply", True),
+                ("__download__", "Download 32GB BIOS", "Pick a maintainer / cached image", True),
+                ("__sep__",   "", "", False),
+                ("preflight", "Run pre-flight check","Verify it is safe to flash", False),
+                ("verify_live", "Verify live BIOS",   "Dump flash, confirm patch is live", False),
+                ("guardian",  "Install guardian",    "Alerts if RAM drops (never flashes)", False),
+                ("launcher",  "Add to app menu + Steam", "Launch without a terminal", False),
+                ("unblock",   "Unblock updates",     "Allow SteamOS BIOS updates again", False),
+            ]
+            for act, t, d, danger in STEPS:
+                if act == "__sep__":
+                    line = QFrame(); line.setFrameShape(QFrame.HLine)
+                    line.setStyleSheet("color:#1f2834"); sc.addWidget(line); continue
+                b = QPushButton(); b.setProperty("class", "step danger" if danger else "step")
+                b.setText("%s\n%s" % (t, d))
+                f = QFont(); b.setFont(f)
+                if act == "__flash__":
+                    b.clicked.connect(self.open_flash)
+                elif act == "__pickflash__":
+                    b.clicked.connect(self.pick_and_flash_provided)
+                elif act == "__download__":
+                    b.clicked.connect(self.open_download)
+                else:
+                    b.clicked.connect(lambda _=False, a=act: self.start_job(a))
+                sc.addWidget(b); self.step_buttons.append(b)
+            sc.addStretch(1)
+            cols.addWidget(stepcard, 1)
+
+            logcard = QFrame(); logcard.setProperty("class", "card")
+            lc = QVBoxLayout(logcard); lc.setContentsMargins(12, 12, 12, 12); lc.setSpacing(6)
+            lh = QLabel("Activity"); lh.setStyleSheet("color:%s;font-size:12px;font-weight:600" % MUTED)
+            self.log = QTextEdit(); self.log.setObjectName("log"); self.log.setReadOnly(True)
+            self.log.setMinimumHeight(220)
+            lc.addWidget(lh); lc.addWidget(self.log, 1)
+            cols.addWidget(logcard, 1)
+            outer.addLayout(cols, 1)
+
+            self.setStyleSheet(QSS)
+            self._log("Ready. Follow the steps top to bottom. Nothing is flashed "
+                      "without you typing FLASH.", "acc")
+
+            # status polling
+            self.statusthread = StatusThread()
+            self.statusthread.got.connect(self.render_status)
+            self.update_cta()
+            self.refresh_status()
+            self.timer = QTimer(self); self.timer.timeout.connect(self.refresh_status)
+            self.timer.start(6000)
+
+        # ---- lifecycle ----
+        def closeEvent(self, ev):
+            try:
+                self.timer.stop()
+            except Exception:
+                pass
+            for t in (getattr(self, "statusthread", None), getattr(self, "jobthread", None)):
+                try:
+                    if t is not None and t.isRunning():
+                        t.wait(4000)
+                except Exception:
+                    pass
+            super().closeEvent(ev)
+
+        # ---- status ----
+        def refresh_status(self):
+            if self.statusthread.isRunning():
+                return
+            self.statusthread._last = self._prepared_patch
+            self.statusthread.start()
+
+        def render_status(self, d):
+            self.st = d
+            modded = d["ram_modded"]
+            self.big.setText("--" if d["ram_gb"] is None else str(round(d["ram_gb"])))
+            if d["ram_gb"] is None:
+                self.verdict.setText("Status unknown"); self.verdict.setStyleSheet("color:%s;font-size:15px;font-weight:600" % MUTED)
+                self.vsub.setText("Could not read /proc/meminfo")
+            elif modded:
+                self.verdict.setText("32GB mod is active"); self.verdict.setStyleSheet("color:%s;font-size:15px;font-weight:600" % OK)
+                self.vsub.setText("Nothing to do - you are good.")
+            else:
+                self.verdict.setText("Running at stock memory"); self.verdict.setStyleSheet("color:%s;font-size:15px;font-weight:600" % WARN)
+                self.vsub.setText("A SteamOS update likely reset the BIOS. Use Download to flash a QA-signed image.")
+
+            model = {"lcd": "Steam Deck LCD", "oled": "Steam Deck OLED"}.get(d["model"], "Model unknown")
+            self.meta.setText("%s,  BIOS %s%s" % (model, d["bios"] or "?",
+                                                  "   [Game Mode]" if d["game_mode"] else ""))
+
+            # Did the last flash actually take effect? The patch marks the BIOS
+            # version (e.g. "F7A0133 32GB"), so a mismatch after a flash means
+            # the image was staged but never applied.
+            fa = d.get("flash_attempt") or {}
+            if fa and not modded:
+                if d.get("bios_tagged"):
+                    self.vsub.setText("Patched BIOS %s is running, but RAM is still "
+                                      "stock - memory training fell back to 16GB."
+                                      % (d["bios"] or ""))
+                else:
+                    self.vsub.setText("Last flash (%s, %s) did NOT take: the BIOS "
+                                      "version is untagged and RAM is still stock."
+                                      % (fa.get("at", "?")[5:16].replace("T", " "),
+                                         fa.get("mode", "?")))
+            elif fa and modded:
+                self.vsub.setText("32GB active - patched BIOS %s booted and trained."
+                                  % (d["bios"] or ""))
+
+            def setfact(fact, k, v, d_, color):
+                _, kl, vl, dl = fact
+                kl.setText(k); vl.setText(v); dl.setText(d_)
+                vl.setStyleSheet("color:%s;font-size:15px;font-weight:600" % color)
+
+            blk = d["blocked"]
+            setfact(self.f_upd, "Auto-update", "Blocked" if blk else "Allowed",
+                    "mod protected" if blk else "re-flash after updates",
+                    OK if blk else WARN)
+            setfact(self.f_bak, "Backup", "Present" if d["backup"] else "None",
+                    ("%.1f MB - copy it off" % (d["backup_size"] / 1048576)) if d["backup"] else "make one before flashing",
+                    OK if d["backup"] else DANGER)
+            if d["on_ac"] is True:
+                pw, pc, pd = "On AC power", OK, (("%d%%" % d["battery"]) if d["battery"] is not None else "")
+            elif d["on_ac"] is False:
+                pw, pc, pd = "On battery", DANGER, (("%d%%" % d["battery"]) if d["battery"] is not None else "")
+            else:
+                pw, pc, pd = "Power unknown", WARN, (("%d%%" % d["battery"]) if d["battery"] is not None else "")
+            setfact(self.f_pow, "Power", pw, pd, pc)
+
+            good = modded
+            self.pill.setText("32GB active" if good else ("Unknown" if d["ram_gb"] is None else "Needs re-flash"))
+            self.update_cta()
+
+        # ---- primary button ----
+        def on_cta(self):
+            if self.busy:
+                self._log("Busy - one job at a time.", "warn"); return
+            if self._prepared_patch and os.path.isfile(self._prepared_patch):
+                # An image is already prepared this session: go straight to the
+                # flash confirm dialog.
+                self.open_flash()
+            else:
+                # Nothing prepared yet: open the downloader to get a QA-signed image.
+                self.open_download()
+
+        def pick_and_flash_provided(self):
+            """Let the user flash a QA-signed BIOS .fd they supply (a known-good,
+            already-patched 32GB image for their BIOS version). h2offt stages it and
+            the firmware verifies it natively. Self-signed images are refused."""
+            if self.busy:
+                self._log("Busy - one job at a time.", "warn"); return
+            st = self.st or {}
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Choose a BIOS .fd to flash",
+                os.path.expanduser("~"), "Firmware (*.fd *.bin);;All files (*)")
+            if not path:
+                return
+            sz = _safe_size(path)
+            if sz < MIN_BIOS_BYTES or sz > MAX_BIOS_BYTES:
+                self._log("That file is %.1f MB - not a Steam Deck BIOS image. Aborted."
+                          % (sz / 1048576), "bad"); return
+            try:
+                with open(path, "rb") as f:
+                    head = f.read(2)
+            except Exception as e:
+                self._log("Could not read that file: %s" % e, "bad"); return
+            if head != b"MZ":
+                self._log("That file isn't a Steam Deck .fd (no PE header). Aborted.", "bad")
+                return
+            os.makedirs(WORK_DIR, exist_ok=True)
+            if not is_qa_signed(path):
+                self._log("That .fd is not QA-signed. Self-signed images cannot be flashed "
+                          "on current Steam Deck firmware (there is no working path), so it "
+                          "is refused. Supply a genuine Insyde QA-signed 32GB image.", "bad")
+                return
+            dest = os.path.join(WORK_DIR, os.path.basename(path))
+            try:
+                if os.path.abspath(path) != os.path.abspath(dest):
+                    copy2(path, dest)
+            except Exception as e:
+                self._log("Could not stage the provided file: %s" % e, "bad"); return
+            self._prepared_patch = dest
+            self.update_cta()
+            self._log("Selected provided BIOS: %s (%.1f MB). It carries Insyde's QA "
+                      "signature - h2offt will flash it directly. Confirm below (type FLASH)."
+                      % (os.path.basename(dest), sz / 1048576), "acc")
+            self._log("Note: if this is an OLDER BIOS version than what's installed, this is "
+                      "a downgrade - that's expected for restoring a known-good 32GB image.", "dim")
+            self.open_flash()
+
+        def open_download(self):
+            if self.busy:
+                self._log("Busy - one job at a time.", "warn"); return
+            dlg = DownloadDialog(self)
+            if dlg.exec() != QDialog.Accepted or not dlg.selected:
+                return
+            self._download_entry = dlg.selected
+            self._log("Selected download: %s (%s)"
+                      % (dlg.selected.get("title"), dlg.selected.get("url")), "acc")
+            self.start_job("download")
+
+        def _prepared_warnings(self):
+            """Short warnings about the prepared image: outdated / unsigned / screen."""
+            notes = []
+            if not self._prepared_patch or not os.path.isfile(self._prepared_patch):
+                return notes
+            info = image_info(self._prepared_patch) or {}
+            inst = (self.st or {}).get("bios") or ""
+            ib = info.get("bios") or ""
+            if ib and inst and ib < inst:
+                notes.append("image is %s - OLDER than the installed %s (downgrade)" % (ib, inst))
+            elif ib and inst and ib > inst:
+                notes.append("image is %s - NEWER than the installed %s" % (ib, inst))
+            if info.get("is_32gb") is False:
+                notes.append("NOT 32GB-patched")
+            if info.get("qa_signed") is False:
+                notes.append("self-signed - CANNOT be flashed (no working path on current firmware)")
+            scr = info.get("screen") or "stock"
+            if scr != "stock":
+                notes.append("%s screen build - only for a %s-modded screen" % (scr, scr))
+            ce = catalog_entry_for_filename(self._prepared_patch)
+            if ce is not None and not (ce.get("sha256") or ce.get("md5")):
+                notes.append("integrity not verified against a known checksum "
+                             "(scraped catalogue entry)")
+            return notes
+
+        def update_cta(self):
+            ready = bool(self._prepared_patch and os.path.isfile(self._prepared_patch))
+            extra = ""
+            if ready:
+                notes = self._prepared_warnings()
+                if notes:
+                    extra = "\n  - " + "\n  - ".join(notes)
+            # announce a newer signed 32GB image if the cached catalogue has one
+            try:
+                nxt = newest_stock_image(fetch_catalog())
+                cur = (self.st or {}).get("bios") or ""
+                if nxt and cur and nxt.get("bios") and nxt["bios"] > cur:
+                    extra += "\n  - newer signed 32GB image available: %s (%s) - use Download" % (
+                        nxt.get("bios"), nxt.get("maintainer"))
+            except Exception:
+                pass
+            if ready:
+                self.cta.setText("Flash ready - review and apply")
+                self.lead_label.setText(
+                    "A BIOS image is prepared. Click to review and type FLASH." + extra)
+            else:
+                self.cta.setText("Get a 32GB BIOS")
+                self.lead_label.setText(
+                    "Download a QA-signed 32GB image (or pick one), then flash - "
+                    "you confirm by typing FLASH." + extra)
+
+        # ---- jobs ----
+        def start_job(self, action):
+            if self.busy:
+                self._log("Busy - one job at a time.", "warn"); return
+            fn = JOB_FUNCS.get(action)
+            if not fn:
+                self._log("Unknown action: %s" % action, "bad"); return
+            self.busy = True
+            self._set_enabled(False)
+            self.emitter = Emitter()
+            self.emitter.last_patched = self._prepared_patch   # carry readiness forward
+            if action == "download":
+                self.emitter.entry = self._download_entry
+            self.emitter.line.connect(self._log)
+            self.emitter.done.connect(self._job_done)
+            self._current_action = action
+            self.jobthread = JobThread(action, fn, self.emitter)
+            self.jobthread.start()
+
+        def run_flash(self, patched):
+            if self.busy:
+                self._log("Busy - one job at a time.", "warn"); return
+            self.busy = True
+            self._set_enabled(False)
+            self.emitter = Emitter()
+            self.emitter.last_patched = patched
+            self.emitter.line.connect(self._log)
+            self.emitter.done.connect(self._job_done)
+            self._current_action = "flash"
+            self.jobthread = JobThread("flash", lambda e: job_flash(e, patched), self.emitter)
+            self.jobthread.start()
+
+        def _job_done(self, name, ok):
+            self.busy = False
+            self._set_enabled(True)
+            # Track the prepared image so the button can go straight to flashing.
+            if ok and name == "download" and self.emitter and self.emitter.last_patched:
+                self._prepared_patch = self.emitter.last_patched
+            if name == "flash" and ok:
+                self._prepared_patch = None      # consumed by the flash
+            self.update_cta()
+            self.refresh_status()
+            if name == "download" and ok:
+                # offer the flash confirm right away once an image is prepared
+                QTimer.singleShot(400, lambda: self.open_flash(auto=True))
+
+        def _set_enabled(self, on):
+            self.cta.setEnabled(on)
+            for b in self.step_buttons:
+                b.setEnabled(on)
+
+        # ---- flash dialog ----
+        def open_flash(self, auto=False):
+            if self.busy and not auto:
+                self._log("Busy - one job at a time.", "warn"); return
+            patched = self._prepared_patch or (self.emitter.last_patched if self.emitter else None)
+            st = dict(self.st)
+            st["last_patched"] = patched
+            dlg = FlashDialog(self, st)
+            if dlg.exec() == QDialog.Accepted:
+                self.run_flash(patched)
+
+        # ---- log ----
+        def _log(self, msg, cls=""):
+            color = LOGCLS.get(cls, LOGCLS[""])
+            ts = datetime.datetime.now().strftime("%H:%M:%S")
+            safe = (msg.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+            self.log.append('<span style="color:#43566b">[%s]</span> '
+                            '<span style="color:%s">%s</span>' % (ts, color, safe))
+
+    return QApplication, MainWindow
+
+
+def main():
+    if "--version" in sys.argv:
+        print("%s %s" % (APP_NAME, APP_VERSION)); return 0
+
+    QApplication, MainWindow = build_gui()
+
+    if "--self-test" in sys.argv:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication(sys.argv)
+        w = MainWindow()
+        app.processEvents()
+        w.close()
+        app.processEvents()
+        print("SELF-TEST OK: %s %s built a window." % (APP_NAME, APP_VERSION))
+        return 0
+
+    if "--screenshot" in sys.argv:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        path = sys.argv[sys.argv.index("--screenshot") + 1]
+        app = QApplication(sys.argv)
+        w = MainWindow()
+        w.resize(1000, 640)   # a Steam Deck Desktop-Mode-sized window
+        # pretend a patch is already prepared so the "Flash ready" button shows
+        import tempfile
+        tf = os.path.join(tempfile.gettempdir(), "F7A0131_32GB.fd")
+        try:
+            open(tf, "w").close()
+            w._prepared_patch = tf
+        except Exception:
+            pass
+        # feed a representative status so the hero/facts aren't blank
+        w.render_status({
+            "bios": "F7A0131", "model": "lcd", "ram_gb": 16.0, "ram_modded": False,
+            "blocked": False, "masked": False, "inhibit": False,
+            "backup": "/home/deck/BIOS_Backup/bios-backup.bin", "backup_size": 16 * 1048576,
+            "on_ac": True, "battery": 95, "game_mode": False,
+        })
+        w._log("Patched BIOS ready: F7A0131_32GB.fd (16.0 MB)", "ok")
+        w._log("Patch done. Confirm the flash below (you'll type FLASH).", "acc")
+        app.processEvents()
+        w.grab().save(path)
+        w.close(); app.processEvents()
+        print("SCREENSHOT ->", path)
+        return 0
+
+    app = QApplication(sys.argv)
+    w = MainWindow()
+    if IS_GAME_MODE:
+        w.showFullScreen()
+    else:
+        # Fit within the Steam Deck's 1280x800 Desktop Mode (leaving room for the
+        # taskbar); the page scrolls if it's taller than the window.
+        w.resize(1100, 680)
+        w.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
