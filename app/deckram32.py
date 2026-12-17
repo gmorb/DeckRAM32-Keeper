@@ -15,14 +15,18 @@ a Steam Deck LCD, the safe way:
        It never re-flashes on its own.
 
 This is the NATIVE edition. There is no web server, no loopback port and no
-browser: the UI is a real Qt (PySide6) window. The patch tool and the signing
-library ('cryptography') are bundled INSIDE the app, so nothing is installed and
-no internet is needed to run it. It is meant to ship as a single AppImage.
+browser: the UI is a real Qt (PySide6) window. The APCB read/parse tool is
+bundled INSIDE the app, so nothing is installed and no internet is needed to run
+it (a network connection is only used to download BIOS images). It is meant to
+ship as a single AppImage.
+
+It flashes only genuine Insyde QA-signed images; the firmware verifies them
+natively. (The old self-signed / CVE-2025-4275 re-sign path was removed in 3.5.0
+because it never applied on real hardware - see CHANGELOG.)
 
 It orchestrates proven tools, it does NOT reimplement SPI flashing:
     * h2offt                         (ships in SteamOS)
     * SD-APCB-Tool  sd_apcb_tool.py  (bundled; https://github.com/djanice1980/SD-APCB-Tool)
-    * secureflash_resign.py          (bundled, same repo)
 
 Use at your own risk: BIOS flashing can brick the device.  Keep a CH341A
 programmer and your backup safe.  This tool adds pre-flight checks (model match,
@@ -58,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.5.0"
+APP_VERSION  = "3.6.0"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -110,11 +114,21 @@ SCREEN_MFR_IDS = {bytes([0x04, 0x11]): "DeckHD", bytes([0x12, 0x6F]): "DeckSight
 # Seeded catalogue of verified QA-signed 32GB images. "sha256"/"md5" are the
 # expected digest of the extracted .fd (checked after download and on cache use).
 KNOWN_IMAGES = [
+    {"id": "stanto-F7G0114-32gb", "maintainer": "stanto",
+     "title": "F7G0114 32GB (Steam Deck OLED)",
+     "url": "https://www.stanto.com/files/F7G0114_sign_32gb-sb-cbs-pbs.7z",
+     "file": "F7G0114_sign_32gb-sb-cbs-pbs.fd", "archive": "7z",
+     "bios": "F7G0114", "model": "oled", "screen": "stock", "ram": "32GB",
+     "md5": "bd5874a8e587cac95a4f0e23e768ea52",
+     "sha256": "e55a0fc1e9fd5f586f9b60836b6062df75bcf51a8f0ce83eff1ae564349741e4",
+     "size": 17778968,
+     "notes": "Genuine Insyde QA signature. Steam Deck OLED only (BIOS family F7G). "
+              "All SPD entries 32GB. Unlocks Secure Boot, AMD CBS/PBS."},
     {"id": "stanto-F7A0133-32gb", "maintainer": "stanto",
      "title": "F7A0133 32GB (Secure Boot + CBS/PBS unlock)",
      "url": "https://www.stanto.com/files/F7A0133_sign_32gb-sb-cbs-pbs.7z",
      "file": "F7A0133_sign_32gb-sb-cbs-pbs.fd", "archive": "7z",
-     "bios": "F7A0133", "screen": "stock", "ram": "32GB",
+     "bios": "F7A0133", "model": "lcd", "screen": "stock", "ram": "32GB",
      "md5": "b942e799b368b2298619175542f3c9df",
      "sha256": "8bcba523191fcde08ddba85c7f6958f6d0c9a23e76deb8d9c65d7c06601bad9d",
      "size": 17778952,
@@ -123,26 +137,26 @@ KNOWN_IMAGES = [
     {"id": "balika-F7A0131-32gb", "maintainer": "balika011",
      "title": "F7A0131 32GB (plain, known-good)",
      "url": "https://balika011.hu/deck_32gb/F7A0131_32GB.fd",
-     "file": "F7A0131_32GB.fd", "bios": "F7A0131", "screen": "stock", "ram": "32GB",
+     "file": "F7A0131_32GB.fd", "bios": "F7A0131", "model": "lcd", "screen": "stock", "ram": "32GB",
      "md5": "2162ad61a0b5b07f9385ba0e64765e64",
      "notes": "The historically proven 32GB image."},
     {"id": "balika-F7A0121-32gb", "maintainer": "balika011",
      "title": "F7A0121 32GB", "url": "https://balika011.hu/deck_32gb/F7A0121_32GB.fd",
-     "file": "F7A0121_32GB.fd", "bios": "F7A0121", "screen": "stock", "ram": "32GB",
+     "file": "F7A0121_32GB.fd", "bios": "F7A0121", "model": "lcd", "screen": "stock", "ram": "32GB",
      "md5": "5eeb7110f6dcb0a0f1e5f8547ee338e4"},
     {"id": "balika-F7A0120-32gb", "maintainer": "balika011",
      "title": "F7A0120 32GB", "url": "https://balika011.hu/deck_32gb/F7A0120_32GB.fd",
-     "file": "F7A0120_32GB.fd", "bios": "F7A0120", "screen": "stock", "ram": "32GB",
+     "file": "F7A0120_32GB.fd", "bios": "F7A0120", "model": "lcd", "screen": "stock", "ram": "32GB",
      "md5": "d5e586c679df2c7e6de72dcb52440a15"},
     {"id": "balika-F7A0131-deckhd-32gb", "maintainer": "balika011",
      "title": "F7A0131 32GB + DeckHD screen",
      "url": "https://balika011.hu/deck_32gb/F7A0131_DeckHD_32GB.fd",
-     "file": "F7A0131_DeckHD_32GB.fd", "bios": "F7A0131", "screen": "deckhd", "ram": "32GB",
+     "file": "F7A0131_DeckHD_32GB.fd", "bios": "F7A0131", "model": "lcd", "screen": "deckhd", "ram": "32GB",
      "md5": "8cf8fe417f1c26862eaf2e80d210561b"},
     {"id": "shade-F7A0133-32gb-decksight", "maintainer": "shadetechnik",
      "title": "F7A0133 32GB + DeckSight screen",
      "url": "https://www.shadetechnik.com/s/F7A0133_DeckSight_32GB_signed_r04.fd",
-     "file": "F7A0133_DeckSight_32GB_signed_r04.fd", "bios": "F7A0133", "screen": "decksight",
+     "file": "F7A0133_DeckSight_32GB_signed_r04.fd", "bios": "F7A0133", "model": "lcd", "screen": "decksight",
      "ram": "32GB", "md5": "d8ff24fe4fadd5981a9a5e3f0672f9d1", "size": 17778952,
      "notes": "DeckSight panel EDID - only for a DeckSight-modded screen."},
 ]
@@ -282,6 +296,16 @@ def detect_model():
     return None
 
 
+def bios_family(bios):
+    """"lcd" for F7A BIOS versions, "oled" for F7G, else None."""
+    v = bios or ""
+    if v.startswith("F7A"):
+        return "lcd"
+    if v.startswith("F7G"):
+        return "oled"
+    return None
+
+
 def detect_total_ram_gb():
     try:
         with open("/proc/meminfo") as f:
@@ -336,12 +360,6 @@ def find_apcb_tool():
     return None
 
 
-def find_resign_tool():
-    for base in _VENDOR_CANDIDATES:
-        cand = os.path.join(base, "secureflash_resign.py")
-        if os.path.isfile(cand):
-            return cand
-    return None
 
 
 def http_get(url, timeout=HTTP_TIMEOUT):
@@ -531,7 +549,8 @@ def image_info(path):
     if ck in _IMAGE_INFO_CACHE:
         return _IMAGE_INFO_CACHE[ck]
     info = {"path": path, "bios": None, "tag": None, "is_32gb": None,
-            "qa_signed": None, "screen": "stock", "size": _safe_size(path)}
+            "qa_signed": None, "screen": "stock", "size": _safe_size(path),
+            "model": None}
     try:
         with open(path, "rb") as f:
             head = f.read(2)
@@ -554,6 +573,7 @@ def image_info(path):
             ver = field[:k if k >= 0 else fl].decode("ascii", "replace").strip()
             info["tag"] = ver
             info["bios"] = (ver.split()[0] if ver else None)
+            info["model"] = bios_family(info["bios"])
     except Exception:
         pass
     try:
@@ -587,13 +607,20 @@ def image_info(path):
     return info
 
 
-def newest_stock_image(entries=None):
+def entry_model(e):
+    """Model of a catalogue entry: its explicit "model", or from its bios."""
+    return e.get("model") or bios_family(e.get("bios"))
+
+
+def newest_stock_image(entries=None, model=None):
     """Newest catalogue entry for the stock (non-modded) screen + 32GB."""
     cat = entries if entries is not None else fetch_catalog()
     best = None
     for e in cat:
         if (e.get("ram") == "32GB" and (e.get("screen") or "stock") == "stock"
                 and e.get("bios")):
+            if model and entry_model(e) != model:
+                continue
             if best is None or e["bios"] > best["bios"]:
                 best = e
     return best
@@ -671,14 +698,6 @@ def read_flash_marker():
         return None
 
 
-def have_cryptography():
-    """Is 'cryptography' importable by THIS (bundled) interpreter? The patch
-    step runs under this interpreter, so this is the relevant check. In a
-    correct bundle it is always true."""
-    try:
-        return importlib.util.find_spec("cryptography") is not None
-    except Exception:
-        return False
 
 
 def latest_backup():
@@ -762,10 +781,7 @@ def gather_status():
         "ram_gb":      total,
         "ram_modded":  ram_looks_modded(total),
         "blocked":     blocked, "masked": masked, "inhibit": inhibit,
-        "stock_bios":  find_stock_bios(model),
         "apcb_tool":   find_apcb_tool(),
-        "resign_tool": find_resign_tool(),
-        "crypto":      have_cryptography(),
         "backup":      backup,
         "backup_size": _safe_size(backup) if backup else 0,
         "h2offt":      os.path.isfile(H2OFFT),
@@ -818,11 +834,10 @@ def preflight_checks(st):
     if st["model"] == "lcd":
         add("model", "Steam Deck LCD", "ok", st.get("bios") or "")
     elif st["model"] == "oled":
-        add("model", "Model is OLED", "bad",
-            "The 32GB mod is for the LCD Deck. Flashing is blocked.")
+        add("model", "Steam Deck OLED", "ok", st.get("bios") or "")
     else:
         add("model", "Model unknown", "warn",
-            "Could not read the BIOS family. Proceed only if this is an LCD Deck.")
+            "Could not read the BIOS family. Proceed only if you are sure of the model.")
 
     if st["backup"] and st["backup_size"] >= MIN_BIOS_BYTES:
         add("backup", "Backup present", "ok",
@@ -873,100 +888,14 @@ def _bundle_usr():
     return u if os.path.isdir(u) else None
 
 
-def _runtime_python_in(d):
-    return os.path.join(d, "bin", "python%d.%d" % sys.version_info[:2])
 
 
-def _runtime_env(runtime_dir):
-    """A clean environment that points a staged runtime python at its own
-    stdlib, site-packages and libpython (never the AppImage FUSE mount).
-    PYTHONDONTWRITEBYTECODE stops the root run from writing root-owned .pyc
-    cache files into the staged folder (which then couldn't be re-staged)."""
-    env = clean_system_env()
-    if runtime_dir:
-        pv = "python%d.%d" % sys.version_info[:2]
-        env["PYTHONHOME"] = runtime_dir
-        env["PYTHONPATH"] = os.path.join(runtime_dir, "lib", pv, "site-packages")
-        env["LD_LIBRARY_PATH"] = os.path.join(runtime_dir, "lib")
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-    return env
 
 
-def stage_runtime(j):
-    """Copy the bundle's OWN python runtime (minus the big Qt packages) to a
-    root-readable folder, so the privileged re-sign runs under the exact same
-    interpreter + cryptography + cffi that built the patch. Returns
-    (python_path, runtime_dir); dev checkout (no bundle) uses the running python.
-
-    Robust against a previous copy that can't be deleted (e.g. root-owned cache
-    files from an earlier flash): it tries to remove the standard folder, and if
-    that fails it stages into a fresh per-version folder instead, so flashing is
-    never permanently blocked."""
-    usr = _bundle_usr()
-    if usr is None:
-        return sys.executable, None   # dev mode: root can read a normal checkout
-    base = RUNTIME_DIR
-    marker = os.path.join(base, ".staged-%s" % APP_VERSION)
-    if os.path.isfile(marker) and os.path.isfile(_runtime_python_in(base)):
-        return _runtime_python_in(base), base
-    target = base
-    try:
-        if os.path.isdir(base):
-            shutil.rmtree(base)                 # no ignore_errors: we want to know
-    except Exception:
-        # Stuck copy (likely root-owned leftovers). Use a clean per-version dir.
-        target = os.path.join(PRIV_DIR, "runtime-%s" % APP_VERSION)
-        try:
-            if os.path.isdir(target):
-                shutil.rmtree(target)
-        except Exception:
-            pass
-    try:
-        os.makedirs(PRIV_DIR, exist_ok=True)
-        j.add("Staging a self-contained signing runtime (one-time copy)...", "dim")
-        shutil.copytree(usr, target, symlinks=True, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("PySide6*", "shiboken6*",
-                                                       "__pycache__"))
-        open(os.path.join(target, ".staged-%s" % APP_VERSION), "w").close()
-        return _runtime_python_in(target), target
-    except Exception as e:
-        j.add("Could not stage the signing runtime: %s" % e, "bad")
-        return None, None
 
 
-def stage_privileged(j):
-    """Stage everything root needs for the re-sign to a real on-disk folder
-    (the AppImage FUSE mount is invisible to root): the re-sign script and a
-    copy of the bundle's python runtime with cryptography.
-    Returns (resign_path, python_path, runtime_dir) or (None, None, None)."""
-    resign_src = find_resign_tool()
-    if not resign_src:
-        j.add("secureflash_resign.py is missing from the bundle.", "bad")
-        return None, None, None
-    try:
-        os.makedirs(PRIV_DIR, exist_ok=True)
-        resign_dst = os.path.join(PRIV_DIR, "secureflash_resign.py")
-        copy2(resign_src, resign_dst)
-    except Exception as e:
-        j.add("Could not stage the re-sign script: %s" % e, "bad")
-        return None, None, None
-    py, runtime_dir = stage_runtime(j)
-    if not py:
-        return None, None, None
-    return resign_dst, py, runtime_dir
 
 
-def privileged_python_can_import_crypto(py, runtime_dir):
-    """Run the STAGED python (as the user, before elevating) and confirm it can
-    import cryptography. Because it's the bundle's own interpreter with its own
-    cffi/_cffi_backend, this passes regardless of the Deck's system python - and
-    if anything is wrong it fails HERE, before any firmware is touched."""
-    rc, _, err = _run([py, "-B", "-c",
-                       "import cryptography; "
-                       "from cryptography.hazmat.primitives import hashes; "
-                       "from cryptography.hazmat.primitives.asymmetric import padding"],
-                      timeout=60, env=_runtime_env(runtime_dir))
-    return rc == 0, py, err
 
 
 # ============================================================================
@@ -1092,6 +1021,16 @@ def job_flash(j, patched):
               "on current Steam Deck firmware (there is no working path), so the "
               "flash is refused. Use a QA-signed image - Download one, or pick a "
               "known-good QA-signed .fd.", "bad")
+        return False
+    # The image must be for this model: an F7A (LCD) image on an OLED, or vice
+    # versa, is the wrong firmware family.
+    info = image_info(patched) or {}
+    img_model = info.get("model") or bios_family(info.get("bios"))
+    dev_model = st.get("model")
+    if img_model and dev_model and img_model != dev_model:
+        j.add("Model mismatch: this is a Steam Deck %s but the image is a %s "
+              "BIOS (%s). Refusing to flash."
+              % (dev_model.upper(), img_model.upper(), info.get("bios") or "?"), "bad")
         return False
     j.add("This .fd carries Insyde's genuine QA signature - h2offt accepts it "
           "directly and the firmware verifies it natively.", "acc")
@@ -1873,9 +1812,9 @@ def build_gui():
                 q = QLabel("●  " + text)
                 q.setStyleSheet("color:%s;font-size:12px" % dot)
                 return q
-            lay.addWidget(mark("ok" if st["model"] == "lcd" else "bad" if st["model"] == "oled" else "warn",
+            lay.addWidget(mark("ok" if st["model"] in ("lcd", "oled") else "warn",
                                "Steam Deck LCD" if st["model"] == "lcd"
-                               else "OLED - flashing blocked" if st["model"] == "oled" else "Model unknown"))
+                               else "Steam Deck OLED" if st["model"] == "oled" else "Model unknown"))
             lay.addWidget(mark("ok" if st.get("backup") else "bad",
                                "Backup present" if st.get("backup") else "No backup"))
             lay.addWidget(mark("ok" if st["on_ac"] is True else "bad" if st["on_ac"] is False else "warn",
@@ -1955,8 +1894,9 @@ def build_gui():
 
     class DownloadDialog(QDialog):
         """Pick a maintainer, choose a 32GB image, download from cache or the web."""
-        def __init__(self, parent):
+        def __init__(self, parent, device_model=None):
             super().__init__(parent)
+            self.device_model = device_model
             self.setWindowTitle("Download a 32GB BIOS")
             self.setModal(True)
             self.setMinimumWidth(560)
@@ -1994,16 +1934,21 @@ def build_gui():
 
         def _fill(self):
             key = self.src.currentData() or ""
-            self.entries = [e for e in fetch_catalog() if (not key or e.get("maintainer") == key)]
+            model = getattr(self, "device_model", None)
+            self.entries = [e for e in fetch_catalog()
+                            if (not key or e.get("maintainer") == key)
+                            and (not model or entry_model(e) == model)]
             self.listw.clear()
             self.entries.sort(key=lambda e: (e.get("bios") or "", e.get("screen") == "stock"), reverse=True)
             for e in self.entries:
                 path = cached_image_path(e)
                 cached = os.path.isfile(path) and _safe_size(path) >= MIN_BIOS_BYTES and verify_entry_digest(path, e)
                 mark = "[cached] " if cached else ("" if e.get("md5") or e.get("sha256") else "[unverified] ")
-                self.listw.addItem("%s%s  -  %s  (%s screen)"
+                self.listw.addItem("%s%s  -  %s  (%s, %s screen)"
                                    % (mark, e.get("title") or e.get("file"),
-                                      e.get("bios") or "?", e.get("screen") or "stock"))
+                                      e.get("bios") or "?",
+                                      (entry_model(e) or "?").upper(),
+                                      e.get("screen") or "stock"))
             if self.entries:
                 self.listw.setCurrentRow(0)
             else:
@@ -2312,7 +2257,7 @@ def build_gui():
         def open_download(self):
             if self.busy:
                 self._log("Busy - one job at a time.", "warn"); return
-            dlg = DownloadDialog(self)
+            dlg = DownloadDialog(self, device_model=(self.st or {}).get("model"))
             if dlg.exec() != QDialog.Accepted or not dlg.selected:
                 return
             self._download_entry = dlg.selected
@@ -2332,6 +2277,11 @@ def build_gui():
                 notes.append("image is %s - OLDER than the installed %s (downgrade)" % (ib, inst))
             elif ib and inst and ib > inst:
                 notes.append("image is %s - NEWER than the installed %s" % (ib, inst))
+            im = info.get("model")
+            dm = (self.st or {}).get("model")
+            if im and dm and im != dm:
+                notes.append("image is for a Steam Deck %s - this is a %s"
+                             % (im.upper(), dm.upper()))
             if info.get("is_32gb") is False:
                 notes.append("NOT 32GB-patched")
             if info.get("qa_signed") is False:
@@ -2354,7 +2304,8 @@ def build_gui():
                     extra = "\n  - " + "\n  - ".join(notes)
             # announce a newer signed 32GB image if the cached catalogue has one
             try:
-                nxt = newest_stock_image(fetch_catalog())
+                nxt = newest_stock_image(fetch_catalog(),
+                                         model=(self.st or {}).get("model"))
                 cur = (self.st or {}).get("bios") or ""
                 if nxt and cur and nxt.get("bios") and nxt["bios"] > cur:
                     extra += "\n  - newer signed 32GB image available: %s (%s) - use Download" % (

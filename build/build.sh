@@ -13,4 +13,12 @@ else
 fi
 
 bash "$HERE/package.sh"
+
+# Build the release manual PDF (best-effort: needs python3-markdown + wkhtmltopdf).
+echo "== manual PDF =="
+if python3 "$HERE/make_manual.py" "$HERE/../DeckRAM32-Keeper-Manual.pdf"; then
+    echo "   manual -> DeckRAM32-Keeper-Manual.pdf (upload alongside the AppImage)"
+else
+    echo "   (skipped: install python3-markdown and wkhtmltopdf to build the manual)"
+fi
 echo "DONE."

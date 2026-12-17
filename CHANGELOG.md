@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.6.0
+
+- Steam Deck OLED (F7G) support. The downloader now offers OLED 32GB images
+  (stanto F7G0114 32GB, QA-signed) and the download list is filtered to the model
+  of the installed BIOS. Flashing refuses an LCD image on an OLED and vice versa.
+
+## Unreleased
+
+- Repo cleanup after the 3.5.0 self-signed removal: stopped bundling
+  `cryptography` and `secureflash_resign.py` (only the removed path used them),
+  and pruned the now-dead signing/staging helpers from the app. No behaviour
+  change; the offscreen self-test still passes.
+- Fixed the Steam header artwork (`make_art.py`): the title no longer overlaps
+  the chip glyph (layout now measures text width and fits the font).
+- Reworked the app/Steam icon to stay legible at the small size the Steam library
+  list shows (bold "32", chunky chip border); also emit a multi-res `icon.ico`.
+- Added `AGENTS.md` / `CLAUDE.md` with architecture, safety invariants, and
+  build/test instructions for contributors and agents.
+
 ## 3.5.0
 
 - Removed the self-signed firmware path (patching a stock BIOS and injecting a

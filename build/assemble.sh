@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage 1: assemble the AppDir (interpreter + PySide6 + cryptography + tools).
+# Stage 1: assemble the AppDir (interpreter + PySide6 + tools).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APPDIR="$HERE/DeckRAM32.AppDir"
@@ -30,10 +30,12 @@ mkdir -p "$APPDIR/usr/lib/python$PYVER"
     --exclude='config-*' . ) | ( cd "$APPDIR/usr/lib/python$PYVER" && tar xf - )
 mkdir -p "$APPDIR/usr/lib/python$PYVER/site-packages"
 
-echo "== pip install PySide6-Essentials + cryptography into the bundle =="
+echo "== pip install PySide6-Essentials into the bundle =="
+# cryptography was only needed by the removed self-signed signing / re-sign path
+# (see CHANGELOG 3.5.0); the read / verify / QA-flash paths do not use it.
 "$PYBIN" -m pip install --quiet --no-cache-dir \
     --target "$APPDIR/usr/lib/python$PYVER/site-packages" \
-    PySide6-Essentials cryptography vdf py7zr
+    PySide6-Essentials vdf py7zr
 
 echo "== prune unused Qt modules to cut size =="
 SP="$APPDIR/usr/lib/python$PYVER/site-packages"
@@ -67,10 +69,12 @@ QTPLUG="$SP/PySide6/Qt/plugins"
     designer position texttospeech webview || true )
 
 echo "== vendor the SD-APCB-Tool (no .git, no screenshot) =="
+# Only sd_apcb_tool.py is used now, and only for READING images (APCB/SPD parse,
+# QA-signature + 32GB detection). secureflash_resign.py belonged to the removed
+# self-signed path and is no longer bundled.
 rm -rf "$APPDIR/opt/SD-APCB-Tool"
 mkdir -p "$APPDIR/opt/SD-APCB-Tool"
 cp "$HERE/../vendor/SD-APCB-Tool/sd_apcb_tool.py" \
-   "$HERE/../vendor/SD-APCB-Tool/secureflash_resign.py" \
    "$HERE/../vendor/SD-APCB-Tool/LICENSE" \
    "$APPDIR/opt/SD-APCB-Tool/"
 

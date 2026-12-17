@@ -6,6 +6,7 @@ Outputs into the directory given as argv[1] (default: ./art):
   logo.png     transparent logo                    ({appid}_logo.png)
   header.png   920x430   horizontal capsule        ({appid}.png)
   icon.png     256x256   icon                       ({appid}_icon.png)
+  icon.ico     multi-res icon (16..256)             (for hosts that prefer .ico)
 """
 import os, sys, math
 from PIL import Image, ImageDraw, ImageFont
@@ -32,6 +33,23 @@ def font(sz, bold=True):
         except Exception:
             continue
     return ImageFont.load_default()
+
+
+def fit_font(d, text, max_w, start_sz, bold=True, floor=20):
+    """Largest font (<= start_sz) whose rendered width fits in max_w."""
+    sz = start_sz
+    while sz > floor:
+        f = font(sz, bold)
+        bb = d.textbbox((0, 0), text, font=f)
+        if (bb[2] - bb[0]) <= max_w:
+            return f, sz
+        sz -= 2
+    return font(floor, bold), floor
+
+
+def text_w(d, text, f):
+    bb = d.textbbox((0, 0), text, font=f)
+    return bb[2] - bb[0]
 
 
 def lerp(a, b, t):
@@ -163,13 +181,38 @@ def make_header():
     img = gradient(W, H, BG1, BG0, diagonal=True).convert("RGBA")
     img.alpha_composite(draw_grid(None, W, H, 48))
     d = ImageDraw.Draw(img)
-    cs = 250
-    img.alpha_composite(chip(cs, "32"), (W - cs - 70, (H - cs) // 2))
-    fb = font(92); fs = font(46); ft = font(28)
-    d.text((70, 120), "DeckRAM32", font=fb, fill=FG)
-    d.text((74, 220), "KEEPER", font=fs, fill=ACC_INK)
-    d.text((76, 285), "32GB RAM mod keeper", font=ft, fill=MUTED)
-    d.rounded_rectangle([72, 110, 77, 270], radius=3, fill=ACC)
+    # Chip sits in its own column on the right; the text block gets the rest.
+    cs = 190
+    chip_x = W - cs - 60                       # left edge of the chip
+    img.alpha_composite(chip(cs, "32"), (chip_x, (H - cs) // 2))
+
+    left = 86                                  # text starts here (clear of accent bar)
+    gap = 48                                   # clear space between text and chip
+    avail = chip_x - left - gap                # width the title may occupy
+    fb, big_sz = fit_font(d, "DeckRAM32", avail, 92)
+    fs = font(max(28, int(big_sz * 0.5)))
+    ft = font(max(20, int(big_sz * 0.30)))
+
+    # Vertically center the three stacked lines as a block.
+    lh_big = d.textbbox((0, 0), "DeckRAM32", font=fb)
+    lh_sub = d.textbbox((0, 0), "KEEPER", font=fs)
+    lh_tag = d.textbbox((0, 0), "32GB RAM mod keeper", font=ft)
+    h_big = lh_big[3] - lh_big[1]
+    h_sub = lh_sub[3] - lh_sub[1]
+    h_tag = lh_tag[3] - lh_tag[1]
+    gap1, gap2 = 14, 16
+    block_h = h_big + gap1 + h_sub + gap2 + h_tag
+    y = (H - block_h) // 2
+
+    d.text((left, y - lh_big[1]), "DeckRAM32", font=fb, fill=FG)
+    y += h_big + gap1
+    d.text((left, y - lh_sub[1]), "KEEPER", font=fs, fill=ACC_INK)
+    y += h_sub + gap2
+    d.text((left, y - lh_tag[1]), "32GB RAM mod keeper", font=ft, fill=MUTED)
+    # accent bar spans the title+subtitle height
+    bar_top = (H - block_h) // 2
+    bar_bot = bar_top + h_big + gap1 + h_sub
+    d.rounded_rectangle([left - 16, bar_top, left - 11, bar_bot], radius=3, fill=ACC)
     img.convert("RGB").save(os.path.join(OUT, "header.png"))
 
 
@@ -187,13 +230,36 @@ def make_logo():
 
 # ---------- icon ----------
 def make_icon():
+    """App / Steam-shortcut icon. Rendered at 256 but must stay legible at the
+    ~16-24 px the Steam library list shows, so it is deliberately simple: a bold
+    rounded tile with a big high-contrast "32" and only a hint of chip pins -
+    thin pins and a fine outline turn to mush when scaled down."""
     S = 256
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([6, 6, S - 6, S - 6], radius=44, fill=(16, 26, 40, 255),
-                        outline=(36, 64, 88, 255), width=3)
-    img.alpha_composite(chip(180, "32"), ((S - 180) // 2, (S - 180) // 2))
+    # solid blue tile (reads as a colored square even at 16 px)
+    d.rounded_rectangle([4, 4, S - 4, S - 4], radius=52, fill=(17, 40, 62, 255))
+    d.rounded_rectangle([4, 4, S - 4, S - 4], radius=52, outline=ACC, width=8)
+    # short, chunky chip pins (survive downscaling better than thin ones)
+    pw, plen = 20, 20
+    for i in range(3):
+        off = 78 + i * 52
+        d.rounded_rectangle([off, 20, off + pw, 20 + plen], radius=4, fill=ACC)
+        d.rounded_rectangle([off, S - 20 - plen, off + pw, S - 20], radius=4, fill=ACC)
+        d.rounded_rectangle([20, off, 20 + plen, off + pw], radius=4, fill=ACC)
+        d.rounded_rectangle([S - 20 - plen, off, S - 20, off + pw], radius=4, fill=ACC)
+    # big "32" fills the tile - the one thing that must read at small sizes
+    f, _ = fit_font(d, "32", int(S * 0.56), int(S * 0.6))
+    bb = d.textbbox((0, 0), "32", font=f)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    d.text(((S - tw) / 2 - bb[0], (S - th) / 2 - bb[1]), "32", fill=(255, 255, 255, 255), font=f)
     img.save(os.path.join(OUT, "icon.png"))
+    # also emit a multi-resolution .ico for hosts / Steam builds that prefer it
+    try:
+        img.save(os.path.join(OUT, "icon.ico"),
+                 sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    except Exception:
+        pass
 
 
 make_capsule(); make_hero(); make_header(); make_logo(); make_icon()

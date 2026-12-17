@@ -2,8 +2,8 @@
 
 ![DeckRAM32 Keeper](docs/banner.png)
 
-A desktop utility for the Steam Deck LCD that keeps the 32 GB RAM hardware mod
-working after SteamOS updates.
+A desktop utility for the Steam Deck (LCD and OLED) that keeps the 32 GB RAM
+hardware mod working after SteamOS updates.
 
 Doing the mod physically is only half the job. The BIOS ships with a memory
 configuration table (APCB) whose SPD entries describe the stock 16 GB modules;
@@ -27,7 +27,7 @@ behind the usual safety checks.
   checksum verification and a local cache
 - Flash a known-good BIOS image you supply
 - Automatic BIOS backup before anything is flashed (with a SHA-256 sidecar)
-- Pre-flight checks: model (OLED refused), backup present, AC power, disk space
+- Pre-flight checks: model match, backup present, AC power, disk space
 - Typed confirmation gate before flashing
 - Verify the running BIOS: dumps the live SPI flash and reports the actual SPD
   slots plus whether the patched BIOS is active
@@ -37,13 +37,19 @@ behind the usual safety checks.
 
 ## Requirements
 
-- Steam Deck LCD (model 1010, BIOS family F7A), 32 GB RAM mod installed
+- Steam Deck LCD (F7A BIOS) or OLED (F7G BIOS), 32 GB RAM mod installed
 - SteamOS 3.x with `h2offt` (`/usr/share/jupiter_bios_updater/h2offt`)
 - An internet connection for the downloader (optional if you supply a .fd)
 
 ## Installation
 
-Download the AppImage from the releases page, mark it executable and run it:
+Download the AppImage from the releases page and make it executable.
+
+**No terminal needed:** in Desktop Mode, right-click the file, choose
+**Properties → Permissions**, tick **Is executable** (sometimes labelled "Allow
+executing file as program"), click **OK**, then double-click the file to launch.
+
+Prefer the terminal? `chmod` does the same thing, then run it:
 
 ```sh
 chmod +x DeckRAM32_Keeper-3.5.0-x86_64.AppImage
@@ -87,7 +93,7 @@ BIOS flashing carries a small risk of bricking the device. The app mitigates
 what it can:
 
 - refuses to flash without a valid backup image
-- refuses on OLED models (the 32 GB mod is LCD-only)
+- refuses an image built for the other model family (F7A vs F7G)
 - requires AC power and frees space before dumping the backup
 - requires typing `FLASH` rather than a single click
 - shows what the image is before you commit to it
