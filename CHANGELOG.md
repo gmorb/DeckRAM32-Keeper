@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.6.2
+
+- Fix OLED detection in `image_info()` and `Verify live BIOS`: both judged a
+  patched BIOS by the LCD module part numbers (`CAPABLE_MODULE_PREFIXES`), which
+  don't match OLED memory — so a correctly-flashed OLED could be misreported as
+  "stock / flash never took effect". OLED (all SPD entries at 0xB5/0x0A) is now
+  detected by the all-entries signal; the LCD logic is unchanged.
+- README banner now mentions Steam Deck LCD **& OLED**.
+- AGENTS.md: corrected the stale "OLED refused" safety-gate note (OLED is
+  supported; `job_flash` enforces a model match instead) and documented the
+  OLED SPD detection split and the not-yet-tested-on-OLED-hardware caveat.
+
 ## 3.6.1
 
 - Catalogue refresh scrapes F7G (OLED) files as well as F7A.

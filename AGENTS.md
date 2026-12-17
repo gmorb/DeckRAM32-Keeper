@@ -1,5 +1,9 @@
 # AGENTS.md — working on DeckRAM32 Keeper
 
+**Canonical repository: https://github.com/gmorb/DeckRAM32-Keeper** (owner
+`gmorb`). Releases, issues and PRs live there; don't reference any other owner or
+URL.
+
 Instructions for an AI agent (or any contributor) editing this repo. Read this
 before changing code. This app **flashes a Steam Deck's BIOS**; a bad change can
 brick a device, so correctness and the safety gates matter more than features.
@@ -42,16 +46,27 @@ downloader filters the list to the device model, and `job_flash` refuses an
 image for the other family.
 
 The OLED 32 GB image is stanto's `F7G0114_sign_32gb-sb-cbs-pbs.fd` (QA-signed,
-all SPD entries patched, md5 bd5874a8e587cac95a4f0e23e768ea52). Never add an
-OLED entry without a real URL and a verified checksum.
+md5 bd5874a8e587cac95a4f0e23e768ea52). Unlike the LCD images (which flip only
+SPD entries 5-8), the OLED image flips **all 9 entries** to `0xB5/0x0A` — OLED
+ships none at 32 GB. Because the LCD `CAPABLE_MODULE_PREFIXES` don't match OLED
+memory, `image_info()` and `job_verify_live()` detect a patched OLED by the
+all-entries-at-32GB signal instead; keep that model split if you touch either.
+
+Caveats: this has **not been confirmed on real OLED hardware** — the image is
+verified QA-signed and the flash path is the same `h2offt` call, but the first
+real OLED flash is the true test (backup + CH341A on hand). Never add an OLED
+entry without a real URL and a verified checksum, and never relabel an LCD image
+as OLED or vice versa.
 
 ## Never weaken a safety gate
 
 These exist because the downside is a bricked device. Keep them all:
 
 - A **verified backup** (size floor + sha256) must exist before a flash.
-- **Pre-flight hard-blocks**: LCD model (OLED refused), backup present, `h2offt`
-  present, AC power / battery, free disk space.
+- **Pre-flight hard-blocks**: known model (LCD or OLED; unknown → warn), backup
+  present, `h2offt` present, AC power / battery, free disk space.
+- **Model match**: `job_flash` refuses an image whose BIOS family (`F7A`=LCD,
+  `F7G`=OLED) differs from the device. Never bypass this.
 - **Typed `FLASH`** confirmation in the UI before flashing.
 - **QA-signature requirement** on every image that reaches `job_flash`.
 - **Guardian** only *alerts* when RAM drops to 16 GB; it must never flash.

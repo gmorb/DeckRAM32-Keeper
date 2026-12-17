@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.6.1"
+APP_VERSION  = "3.6.2"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -596,6 +596,13 @@ def image_info(path):
                 if b.content_type != "MEMG":
                     continue
                 ents = mod.parse_spd_entries(data, b.offset, b.data_size)
+                if info.get("model") == "oled":
+                    # OLED ships NO SPD entry at 32GB; its 32GB image flips ALL of
+                    # them to 0xB5/0x0A. The LCD module-name prefixes don't apply
+                    # to OLED memory, so use the all-entries signal instead.
+                    info["is_32gb"] = bool(ents) and all(
+                        e.byte6 == 0xB5 and e.byte12 == 0x0A for e in ents)
+                    break
                 cap = [e for e in ents
                        if any(e.module_name.startswith(p) for p in CAPABLE_MODULE_PREFIXES)]
                 if cap:
@@ -1120,11 +1127,16 @@ def job_verify_live(j):
     memg = [b for b in mod.find_apcb_blocks(data) if b.content_type == "MEMG"]
     if not memg:
         j.add("No APCB MEMG block found in the live dump.", "bad"); return False
-    # IMPORTANT: stock firmware ALREADY has the Micron 32GB-capable slot (entry 5)
-    # at 0xB5/0x0A. So counting "any 0xB5/0x0A slot" would wrongly report a stock
-    # BIOS as patched. The patched signal is whether the OTHER 32GB-capable slots
-    # (the Samsung K3LK7K70BM entries, stock 0x95/0x02) read 0xB5/0x0A.
-    capable = capable_ok = already = 0
+    # The "patched" signal differs by model:
+    #  - LCD: stock firmware ALREADY has the Micron 32GB-capable slot (entry 5) at
+    #    0xB5/0x0A, so counting "any 0xB5/0x0A slot" would wrongly flag stock as
+    #    patched. The real signal is the OTHER 32GB-capable slots (the Samsung
+    #    K3LK7K70BM entries, stock 0x95/0x02) reading 0xB5/0x0A.
+    #  - OLED: ships NO slot at 32GB and its 32GB image flips ALL of them, and the
+    #    LCD module-name prefixes don't match OLED memory - so use the all-slots
+    #    signal (every entry at 0xB5/0x0A).
+    dev_model = (image_info(dump) or {}).get("model")
+    capable = capable_ok = already = total = 0
     for b in memg:
         try:
             ents = mod.parse_spd_entries(data, b.offset, b.data_size)
@@ -1132,6 +1144,7 @@ def job_verify_live(j):
             j.add("  MEMG @0x%08X: could not parse SPD (%s)" % (b.offset, ex), "warn")
             continue
         slots = [(i + 1, e.byte6, e.byte12) for i, e in enumerate(ents)]
+        total += len(slots)
         already += sum(1 for _, b6, b12 in slots if b6 == 0xB5 and b12 == 0x0A)
         for e in ents:
             if any(e.module_name.startswith(p) for p in CAPABLE_MODULE_PREFIXES):
@@ -1144,10 +1157,14 @@ def job_verify_live(j):
     tagged = VERSION_TAG.encode() in data
     j.add("BIOS version tag '%s' present in live flash: %s"
           % (VERSION_TAG, "YES" if tagged else "no"), "ok" if tagged else "warn")
-    j.add("32GB-capable slots patched: %d of %d (all SPD slots at 0xB5/0x0A: %d)"
-          % (capable_ok, capable, already),
-          "ok" if (capable and capable_ok == capable) else "bad")
-    patched = bool(capable and capable_ok == capable)
+    if dev_model == "oled":
+        patched = bool(total and already == total)
+        j.add("SPD entries at 0xB5/0x0A (OLED - all must be 32GB): %d of %d"
+              % (already, total), "ok" if patched else "bad")
+    else:
+        patched = bool(capable and capable_ok == capable)
+        j.add("32GB-capable slots patched: %d of %d (all SPD slots at 0xB5/0x0A: %d)"
+              % (capable_ok, capable, already), "ok" if patched else "bad")
     if patched:
         j.add("LIVE BIOS IS PATCHED. A 16GB result therefore means memory training "
               "fell back to the 16GB config.", "ok")

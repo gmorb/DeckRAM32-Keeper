@@ -126,7 +126,7 @@ def build():
     # tagline
     f_tag = font("Medium", 27)
     d.text((tx + 4 * S, ky + 58 * S),
-           "Keep the 32 GB RAM mod alive on the Steam Deck LCD",
+           "Keep the 32 GB RAM mod alive on Steam Deck LCD & OLED",
            font=f_tag, fill=MUTED)
 
     # right: chip emblem + a 16 -> 32 upgrade cue

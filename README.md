@@ -121,6 +121,10 @@ bash build.sh
 - Credits to the maintainers publishing signed 32 GB BIOS images for the Steam
   Deck community.
 
+## Support
+
+[![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://www.buymeacoffee.com/Gmorb)
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
