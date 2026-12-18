@@ -17,4 +17,14 @@ ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool \
     --runtime-file runtime-x86_64 \
     DeckRAM32.AppDir DeckRAM32_Keeper-x86_64.AppImage
 
+chmod +x DeckRAM32_Keeper-x86_64.AppImage
+
 echo "Built: $(ls -lh DeckRAM32_Keeper-x86_64.AppImage | awk '{print $5, $9}')"
+
+# Also ship a .tar.gz. A browser/GitHub download of the bare .AppImage loses the
+# Unix execute bit (HTTP carries no permissions), so users must chmod +x it. A
+# tar archive DOES store the +x bit, so extracting the tarball yields a
+# ready-to-run binary - no "make executable" step. Attach BOTH to the release.
+tar --numeric-owner --owner=0 --group=0 -czf \
+    DeckRAM32_Keeper-x86_64.tar.gz DeckRAM32_Keeper-x86_64.AppImage
+echo "Built: $(ls -lh DeckRAM32_Keeper-x86_64.tar.gz | awk '{print $5, $9}')  (preserves +x)"

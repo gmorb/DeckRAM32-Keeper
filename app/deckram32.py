@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.2"
+APP_VERSION  = "3.8.3"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -1976,12 +1976,25 @@ JOB_FUNCS = {
 def build_gui():
     """Imported lazily so the module can be inspected without Qt present."""
     from PySide6.QtCore import Qt, QThread, QTimer, Signal, QObject
-    from PySide6.QtGui import QFont
+    from PySide6.QtGui import QFont, QColor
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
         QLabel, QPushButton, QTextEdit, QFrame, QDialog, QLineEdit, QSizePolicy,
-        QScrollArea, QFileDialog, QComboBox, QListWidget,
+        QScrollArea, QFileDialog, QComboBox, QListWidget, QGraphicsDropShadowEffect,
     )
+
+    def add_shadow(w, blur=22, dy=5, alpha=150):
+        """Soft drop shadow for depth. One effect per widget (never nest)."""
+        try:
+            eff = QGraphicsDropShadowEffect(w)
+            eff.setBlurRadius(blur)
+            eff.setXOffset(0)
+            eff.setYOffset(dy)
+            eff.setColor(QColor(0, 0, 0, alpha))
+            w.setGraphicsEffect(eff)
+        except Exception:
+            pass
+        return w
 
     ACCENT = "#1a9fff"
     OK     = "#5bc88a"
@@ -1993,55 +2006,119 @@ def build_gui():
               "acc": ACCENT, "dim": FAINT, "": "#e8eef6"}
 
     QSS = """
-    QMainWindow, QWidget#root { background: #0a0d13; }
-    QLabel { color: #e8eef6; }
-    QLabel#title { font-size: 20px; font-weight: 600; }
+    QMainWindow, QWidget#root { background: #080b11; }
+    QLabel { color: #e9eef7; }
+    QLabel#title { font-size: 21px; font-weight: 800; letter-spacing: 0.3px; color: #f4f8ff; }
     QLabel#meta  { color: %(faint)s; font-size: 12px; }
-    QLabel#big   { font-size: 54px; font-weight: 700; }
-    QLabel#unit  { color: %(muted)s; font-size: 18px; font-weight: 600; }
-    QLabel#cap   { color: %(faint)s; font-size: 12px; }
-    QLabel#verdict { font-size: 15px; font-weight: 600; }
+    QLabel#big   { font-size: 56px; font-weight: 800; color: #f4f8ff; }
+    QLabel#unit  { color: %(muted)s; font-size: 18px; font-weight: 700; }
+    QLabel#cap   { color: %(faint)s; font-size: 12px; letter-spacing: 0.3px; }
+    QLabel#verdict { font-size: 16px; font-weight: 700; }
     QLabel#sub   { color: %(muted)s; font-size: 12px; }
-    QFrame.card  { background: #10151d; border: 1px solid #1f2834; border-radius: 14px; }
-    QFrame.fact  { background: #10151d; border: 1px solid #1f2834; border-radius: 11px; }
-    QLabel.factk { color: %(faint)s; font-size: 11px; }
-    QLabel.factv { font-size: 15px; font-weight: 600; }
+
+    QFrame.card  {
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #192231, stop:1 #111722);
+        border: 1px solid #27344a; border-radius: 16px;
+    }
+    QFrame.fact  {
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #161d2a, stop:1 #10151f);
+        border: 1px solid #222d40; border-radius: 13px;
+    }
+    QLabel.factk { color: %(faint)s; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; }
+    QLabel.factv { font-size: 15px; font-weight: 700; }
     QLabel.factd { color: %(muted)s; font-size: 11px; }
-    QLabel#pill  { color: %(muted)s; font-size: 12px; border: 1px solid #2b3747;
-                   border-radius: 11px; padding: 5px 11px; background: #10151d; }
-    QPushButton#cta { min-height: 54px; border: 1px solid #1573c6; border-radius: 11px;
-                      color: #f2f9ff; font-size: 16px; font-weight: 600; background: #1573c6; }
-    QPushButton#cta:hover { background: #1a86de; }
-    QPushButton#cta:disabled { background: #223; color: #778; border-color: #223; }
-    QPushButton.step { text-align: left; border: 1px solid transparent; border-radius: 11px;
-                       padding: 12px 14px; min-height: 46px; color: #e8eef6;
-                       background: #10151d; font-size: 14px; }
-    QPushButton.step:hover { background: #141b26; border-color: #2b3747; }
-    QPushButton.step:disabled { color: #566; }
-    QPushButton.danger { color: #ffb4b4; }
-    QTextEdit#log { background: #0b0f16; border: 1px solid #1f2834; border-radius: 12px;
-                    color: #e8eef6; font-family: "Cascadia Code","JetBrains Mono",monospace;
-                    font-size: 12px; }
-    QScrollArea#scroll { background: #0a0d13; border: none; }
-    QScrollArea#scroll > QWidget > QWidget { background: #0a0d13; }
-    QScrollBar:vertical { background: #0a0d13; width: 12px; margin: 0; }
-    QScrollBar::handle:vertical { background: #2b3747; border-radius: 6px; min-height: 30px; }
-    QScrollBar::handle:vertical:hover { background: #3a4a5e; }
+
+    QLabel#pill  { color: %(muted)s; font-size: 12px; font-weight: 600;
+                   border: 1px solid #30405a; border-radius: 13px; padding: 6px 13px;
+                   background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                               stop:0 #1b2534, stop:1 #141b27); }
+
+    QPushButton#cta {
+        min-height: 56px; border: 1px solid #2f9bff; border-radius: 13px;
+        color: #ffffff; font-size: 16px; font-weight: 700; letter-spacing: 0.3px;
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #32a8ff, stop:1 #1479d8);
+    }
+    QPushButton#cta:hover {
+        border-color: #63bdff;
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #4cb6ff, stop:1 #1f89ec);
+    }
+    QPushButton#cta:pressed {
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #1479d8, stop:1 #1067c0);
+    }
+    QPushButton#cta:disabled { background: #1b2430; color: #5a6b80; border-color: #243040; }
+
+    QPushButton.step {
+        text-align: left; border: 1px solid #202c3e; border-radius: 12px;
+        padding: 6px 14px; min-height: 32px; color: #e9eef7; font-size: 13px; font-weight: 600;
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #161d2a, stop:1 #121824);
+    }
+    QPushButton.step:hover {
+        border-color: #3a7bd0;
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #1d2838, stop:1 #151d2b);
+    }
+    QPushButton.step:pressed { background: #10151e; }
+    QPushButton.step:disabled { color: #4a5868; background: #0e131b; border-color: #1a212c; }
+    QPushButton.danger { color: #ff9d9d; }
+    QPushButton.danger:hover { border-color: #b23b3b; }
+
+    QTextEdit#log { background: #060910; border: 1px solid #1d2635; border-radius: 13px;
+                    color: #e9eef7; font-family: "Cascadia Code","JetBrains Mono",monospace;
+                    font-size: 12px; padding: 6px; }
+    QScrollArea#scroll { background: #080b11; border: none; }
+    QScrollArea#scroll > QWidget > QWidget { background: #080b11; }
+    QScrollBar:vertical { background: transparent; width: 12px; margin: 2px; }
+    QScrollBar::handle:vertical {
+        border-radius: 5px; min-height: 32px;
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #30405a, stop:1 #3a4e6e); }
+    QScrollBar::handle:vertical:hover {
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3f567a, stop:1 #4a6186); }
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-    QDialog { background: #10151d; }
-    QLineEdit#cf { background: #0b0f16; border: 2px solid #2b3747; border-radius: 10px;
-                   color: #e8eef6; font-size: 18px; padding: 12px; }
-    QPushButton.key { min-width: 46px; min-height: 52px; background: #141b26;
-                      border: 1px solid #2b3747; border-radius: 8px; color: #e8eef6;
-                      font-size: 18px; font-weight: 600; }
-    QPushButton.key:hover { background: #1b2533; }
-    QPushButton.key:pressed { background: #1a9fff; color: #06121f; }
-    QPushButton#go { min-height: 46px; border-radius: 10px; font-weight: 600;
-                     background: #2a1416; border: 1px solid #4a2327; color: #8a5a5a; }
-    QPushButton#go[armed="true"] { background: #d33a3a; border-color: #d33a3a; color: #fff; }
-    QPushButton#cancel { min-height: 46px; border-radius: 10px; background: #141b26;
-                         border: 1px solid #2b3747; color: %(muted)s; }
+
+    QDialog { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #141b26, stop:1 #0d121b); }
+    QLineEdit#cf { background: #060910; border: 2px solid #2d3a4c; border-radius: 11px;
+                   color: #e9eef7; font-size: 18px; padding: 12px; }
+    QLineEdit#cf:focus { border-color: #2f9bff; }
+    QPushButton.key { min-width: 46px; min-height: 52px; border-radius: 10px; color: #e9eef7;
+                      border: 1px solid #2d3a4c; font-size: 18px; font-weight: 700;
+                      background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                  stop:0 #1a2230, stop:1 #141a25); }
+    QPushButton.key:hover { border-color: #3a7bd0;
+                            background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                        stop:0 #22304a, stop:1 #182236); }
+    QPushButton.key:pressed { background: #2f9bff; color: #06121f; border-color: #2f9bff; }
+    QPushButton#go { min-height: 48px; border-radius: 11px; font-weight: 700;
+                     background: #241319; border: 1px solid #45232a; color: #8a5a5a; }
+    QPushButton#go[armed="true"] {
+        border-color: #ff5d5d; color: #fff;
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #e24646, stop:1 #c22d2d); }
+    QPushButton#go[armed="true"]:hover {
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #f25555, stop:1 #d23636); }
+    QPushButton#cancel { min-height: 48px; border-radius: 11px; color: %(muted)s;
+                         border: 1px solid #2d3a4c;
+                         background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                     stop:0 #1a2230, stop:1 #141a25); }
+    QPushButton#cancel:hover { border-color: #3a4a5e; }
+
+    QComboBox { background: #141a25; border: 1px solid #2d3a4c; border-radius: 9px;
+                color: #e9eef7; padding: 7px 10px; font-size: 13px; min-height: 20px; }
+    QComboBox:hover { border-color: #3a7bd0; }
+    QComboBox::drop-down { border: none; width: 22px; }
+    QComboBox QAbstractItemView { background: #141a25; color: #e9eef7;
+                                  border: 1px solid #2d3a4c; selection-background-color: #1f89ec;
+                                  outline: none; }
+    QListWidget { background: #060910; border: 1px solid #1d2635; border-radius: 11px;
+                  color: #e9eef7; padding: 4px; }
+    QListWidget::item { padding: 9px 10px; border-radius: 8px; }
+    QListWidget::item:selected { background: #1f3350; color: #ffffff; }
+    QListWidget::item:hover { background: #141d2c; }
     """ % {"faint": FAINT, "muted": MUTED}
 
     class Emitter(QObject):
@@ -2389,7 +2466,7 @@ def build_gui():
             lay.addWidget(self.detail)
             brow = QHBoxLayout()
             cancel = QPushButton("Cancel"); cancel.clicked.connect(self.reject)
-            self.go = QPushButton("Download & use"); self.go.setObjectName("go")
+            self.go = QPushButton("Download"); self.go.setObjectName("go")
             self.go.clicked.connect(self._accept)
             brow.addWidget(cancel); brow.addWidget(self.go)
             lay.addLayout(brow)
@@ -2469,7 +2546,7 @@ def build_gui():
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
             scroll.setWidget(root)
             self.setCentralWidget(scroll)
-            outer = QVBoxLayout(root); outer.setContentsMargins(22, 20, 22, 22); outer.setSpacing(14)
+            outer = QVBoxLayout(root); outer.setContentsMargins(20, 16, 20, 18); outer.setSpacing(12)
 
             # header
             head = QHBoxLayout()
@@ -2499,14 +2576,12 @@ def build_gui():
             self.vsub = QLabel(""); self.vsub.setObjectName("sub"); self.vsub.setWordWrap(True)
             vbox.addStretch(1); vbox.addWidget(self.verdict); vbox.addWidget(self.vsub); vbox.addStretch(1)
             hl.addLayout(vbox, 1)
-            outer.addWidget(hero)
 
             # facts
             factrow = QHBoxLayout(); factrow.setSpacing(12)
             self.f_upd = mkfact(); self.f_bak = mkfact(); self.f_pow = mkfact()
             for fr, _, _, _ in (self.f_upd, self.f_bak, self.f_pow):
                 factrow.addWidget(fr, 1)
-            outer.addLayout(factrow)
 
             # primary
             prim = QFrame(); prim.setProperty("class", "card")
@@ -2519,9 +2594,8 @@ def build_gui():
             self.lead_label.setAlignment(Qt.AlignCenter)
             self.lead_label.setWordWrap(True)
             pl.addWidget(self.cta); pl.addWidget(self.lead_label)
-            outer.addWidget(prim)
 
-            # columns: steps + log
+            # two columns (built below): status + log on the left, steps on the right
             cols = QHBoxLayout(); cols.setSpacing(16)
 
             stepcard = QFrame(); stepcard.setProperty("class", "card")
@@ -2564,16 +2638,32 @@ def build_gui():
                     b.clicked.connect(lambda _=False, a=act: self.start_job(a))
                 sc.addWidget(b); self.step_buttons.append(b)
             sc.addStretch(1)
-            cols.addWidget(stepcard, 1)
 
             logcard = QFrame(); logcard.setProperty("class", "card")
             lc = QVBoxLayout(logcard); lc.setContentsMargins(12, 12, 12, 12); lc.setSpacing(6)
             lh = QLabel("Activity"); lh.setStyleSheet("color:%s;font-size:12px;font-weight:600" % MUTED)
             self.log = QTextEdit(); self.log.setObjectName("log"); self.log.setReadOnly(True)
-            self.log.setMinimumHeight(220)
+            self.log.setMinimumHeight(140)
             lc.addWidget(lh); lc.addWidget(self.log, 1)
-            cols.addWidget(logcard, 1)
+
+            # Left column: status (hero + facts + primary action) + the log.
+            # Right column: the manual-steps list. Two columns keep the whole UI
+            # inside 1280x800 (Steam Deck Game Mode) with little or no scrolling;
+            # the outer scroll area is only a fallback for very small windows.
+            leftcol = QVBoxLayout(); leftcol.setSpacing(12)
+            leftcol.addWidget(hero)
+            leftcol.addLayout(factrow)
+            leftcol.addWidget(prim)
+            leftcol.addWidget(logcard, 1)
+            cols.addLayout(leftcol, 5)
+            cols.addWidget(stepcard, 6)
             outer.addLayout(cols, 1)
+
+            # soft drop shadows for depth (one effect per widget)
+            for _c in (hero, prim, stepcard, logcard):
+                add_shadow(_c, blur=24, dy=6, alpha=140)
+            for _fr, _, _, _ in (self.f_upd, self.f_bak, self.f_pow):
+                add_shadow(_fr, blur=14, dy=3, alpha=110)
 
             self.setStyleSheet(QSS)
             self._log("Ready. Follow the steps top to bottom. Nothing is flashed "

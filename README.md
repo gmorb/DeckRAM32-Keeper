@@ -54,21 +54,35 @@ those instead. Either way it backs up the device first and drives `h2offt`
 
 ## Installation
 
-Download the AppImage from the releases page and make it executable.
+**Easiest — no "make executable" step:** download the **`.tar.gz`** from the
+releases page and extract it (in Desktop Mode, double-click it, or
+`tar -xzf DeckRAM32_Keeper-x86_64.tar.gz`). The extracted AppImage is already
+executable — just double-click it or run it. A tar archive preserves the Unix
+execute bit, so there's nothing to toggle.
 
-**No terminal needed:** in Desktop Mode, right-click the file, choose
-**Properties → Permissions**, tick **Is executable** (sometimes labelled "Allow
-executing file as program"), click **OK**, then double-click the file to launch.
+> Why can't the plain `.AppImage` be executable from the start? A file
+> downloaded over HTTP (from a browser or the releases page) arrives *without*
+> the execute bit — the web transfer carries no Unix permissions, so the
+> browser always saves it as a non-executable file. That's a property of the
+> download, not something the app can set in advance. The `.tar.gz` sidesteps it
+> because the archive stores the bit; extracting restores it.
 
-Prefer the terminal? `chmod` does the same thing, then run it:
+**Downloaded the bare `.AppImage`?** Make it executable once:
 
-```sh
-chmod +x DeckRAM32_Keeper-3.7.1-x86_64.AppImage
-./DeckRAM32_Keeper-3.7.1-x86_64.AppImage
-```
+- *No terminal:* right-click the file → **Properties → Permissions**, tick
+  **Is executable** (sometimes "Allow executing file as program"), **OK**, then
+  double-click it.
+- *Terminal:*
+
+  ```sh
+  chmod +x DeckRAM32_Keeper-x86_64.AppImage
+  ./DeckRAM32_Keeper-x86_64.AppImage
+  ```
 
 No installation or Python environment is required; the runtime and the patch
-analysis tool are bundled inside the AppImage.
+analysis tool are bundled inside the AppImage. The in-app **Add to app menu +
+Steam** step then creates a desktop/Steam entry so you can launch it without a
+terminal afterwards.
 
 On FUSE-less setups use `--appimage-extract-and-run`.
 

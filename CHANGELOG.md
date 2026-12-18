@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.8.3
+
+- **UI redesign.** Modernised the whole interface: layered gradient cards, soft
+  drop shadows for depth, a gradient primary button, refined palette, clearer
+  typography, and gradient hover/pressed states on steps, keypad and dialogs.
+  No behavioural or safety-gate changes - styling and layout only.
+- **Fits Steam Deck Game Mode (1280x800) with no scrolling.** Reworked the main
+  view into two columns - status (memory, facts, primary action) and the
+  activity log on the left, the manual-steps list on the right - and tightened
+  the step rows. The whole page now fits in 1280x800 (content ~740px tall); the
+  outer scroll area remains only as a fallback for very small windows.
+- **Download button says "Download"** (was "Download & use").
+- **Ship a `.tar.gz` so there's no "make executable" step.** A browser/GitHub
+  download of a bare `.AppImage` loses the Unix execute bit (HTTP carries no
+  permissions), so users had to `chmod +x` it. `package.sh` now also emits a
+  `.tar.gz`, which preserves the +x bit - extracting it yields a ready-to-run
+  binary. README updated with both paths and the reason.
+
 ## 3.8.2
 
 - **Fix: self-signed flash failed with "Could not find the Insyde staging ESP (EFI/Insyde)"**

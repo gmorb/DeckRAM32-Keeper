@@ -10,10 +10,13 @@ MIT) is bundled inside.
 - `../app/deckram32.py` — the application (native edition, v3).
 - `assemble.sh` — builds `DeckRAM32.AppDir`: a relocatable CPython + PySide6 +
   the vendored read tool, plus `AppRun`, `.desktop`, and icon.
-- `package.sh` — wraps the AppDir into `DeckRAM32_Keeper-x86_64.AppImage`.
+- `package.sh` — wraps the AppDir into `DeckRAM32_Keeper-x86_64.AppImage` and a
+  `DeckRAM32_Keeper-x86_64.tar.gz` (the tarball preserves the +x bit so users
+  don't have to `chmod` after download). Attach **both** to the release.
 - `build.sh` — runs assemble → headless self-test → package.
 - `make_icon.py` — generates the app icon.
 - `DeckRAM32_Keeper-x86_64.AppImage` — the built app.
+- `DeckRAM32_Keeper-x86_64.tar.gz` — the same AppImage, already executable.
 
 ## Rebuild
 
