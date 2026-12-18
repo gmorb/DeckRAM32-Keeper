@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.8.8
+
+- **Fix: the self-signed helper now resets the machine itself, so the firmware
+  no longer drops into the boot menu after the arm reboot.** On the Deck, a
+  BootNext app that simply returns makes the Insyde firmware show its boot
+  manager menu (BootOrder was already restored in 3.8.6 - the menu came from the
+  returning app). The bundled helper (`sfapp.efi`) now deletes BootNext and calls
+  `ResetSystem` (cold reset) right after writing the AW certificate and
+  `SecureFlashSetupMode`. The firmware then boots the normal BootOrder. Verified
+  on the LCD Deck: reboot -> helper runs -> Deck comes straight back to SteamOS.
+
 ## 3.8.7
 
 - Polish from the v3.8.6 review (no behavioural change beyond the messages):
