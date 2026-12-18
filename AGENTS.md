@@ -28,7 +28,7 @@ pre-flight checks, and flashes behind a typed confirmation.
 the firmware verifies it natively against its built-in QA certificate. The
 QA-only rule for this path stays: `job_flash` refuses non-QA-signed images.
 
-**Self-signed images** (`job_selfsign`, restored in 3.7.0): patch the installed
+**Self-signed images** (`job_selfsign`, restored in 3.7.0; LCD proven, OLED via the same path in 3.8.0): patch the installed
 stock BIOS for 32 GB, re-sign **both** signature layers (`sign_dual()` in
 `secureflash_resign.py`: `_IFLASH_BIOSCR2` + PE Authenticode) with the bundled
 identity, then arm the UEFI helper. The helper (`sfapp.efi`) flips

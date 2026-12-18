@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.7.1"
+APP_VERSION  = "3.8.0"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -1219,8 +1219,8 @@ def _selfsign_prepare_and_arm(j):
     UEFI helper that writes the AW SecureFlashCertData variable. Reboots."""
     j.set_step("selfsign")
     st = gather_status()
-    if st.get("model") != "lcd":
-        j.add("The self-signed path is verified on Steam Deck LCD only (not OLED).", "bad")
+    if st.get("model") not in ("lcd", "oled"):
+        j.add("Self-signed flash needs a Steam Deck LCD or OLED (model unknown).", "bad")
         return False
     _, blockers = preflight_checks(st)
     if blockers:
@@ -1242,13 +1242,21 @@ def _selfsign_prepare_and_arm(j):
     os.makedirs(WORK_DIR, exist_ok=True)
     base = os.path.basename(stock).replace("_sign.fd", "")
     out = os.path.join(WORK_DIR, base + "_32GB_selfsign.fd")
-    entries = detect_32gb_entries(stock, tool) or MOD_ENTRIES
     cmd = [sys.executable, tool, "modify", stock, out, "--target", "32",
            "--tag", VERSION_TAG, "--signing-key", key]
-    for e in entries:
-        cmd += ["--entry", str(e)]
-    j.add("Patching %s for 32 GB (slots %s)."
-          % (stock, ", ".join(str(e + 1) for e in entries)))
+    if st.get("model") == "oled":
+        # The OLED 32GB image patches ALL nine SPD slots (the LCD patch only
+        # flips the 32GB-capable module slots). Pass every index explicitly.
+        entries = list(range(9))
+        for e in entries:
+            cmd += ["--entry", str(e)]
+        j.add("Patching %s for 32 GB (all nine SPD slots, OLED)." % stock)
+    else:
+        entries = detect_32gb_entries(stock, tool) or MOD_ENTRIES
+        for e in entries:
+            cmd += ["--entry", str(e)]
+        j.add("Patching %s for 32 GB (slots %s)."
+              % (stock, ", ".join(str(e + 1) for e in entries)))
     rc = j.popen_stream("patch", cmd, cwd=os.path.dirname(tool), clean_env=False)
     if rc != 0 or _safe_size(out) < MIN_BIOS_BYTES:
         j.add("Patch failed or produced an undersized file.", "bad"); return False
@@ -2140,7 +2148,7 @@ def build_gui():
     class SelfSignDialog(QDialog):
         """Typed-FLASH confirmation for the self-signed (patch-your-own-BIOS) path.
         Keeps the 'nothing is flashed without typing FLASH' invariant for the
-        self-signed flow too, and spells out that it's LCD-only and two reboots."""
+        self-signed flow too, and spells out that it's two reboots."""
         def __init__(self, parent, st):
             super().__init__(parent)
             self.setWindowTitle("Confirm self-signed flash")
@@ -2162,9 +2170,9 @@ def build_gui():
                 dot = {"ok": OK, "bad": DANGER, "warn": WARN}[level]
                 q = QLabel("●  " + text); q.setStyleSheet("color:%s;font-size:12px" % dot)
                 return q
-            lay.addWidget(mark("ok" if st.get("model") == "lcd" else "bad",
-                               "Steam Deck LCD" if st.get("model") == "lcd"
-                               else "Not an LCD - self-signed is LCD only"))
+            lay.addWidget(mark("ok" if st.get("model") in ("lcd", "oled") else "bad",
+                               {"lcd": "Steam Deck LCD", "oled": "Steam Deck OLED"}.get(
+                                   st.get("model"), "Unknown model - LCD or OLED only")))
             lay.addWidget(mark("ok" if st.get("backup") else "bad",
                                "Backup present" if st.get("backup") else "No backup - make one first"))
             lay.addWidget(mark("ok" if st.get("on_ac") is True else "bad" if st.get("on_ac") is False else "warn",
@@ -2518,25 +2526,25 @@ def build_gui():
             if self._prepared_patch and os.path.isfile(self._prepared_patch):
                 # A QA image is already prepared this session: go straight to flash.
                 self.open_flash(); return
-            # Default (3.7.0): lead with the self-signed flash on LCD (no download
-            # needed). OLED has no self-signed path, so fall back to Download.
-            if (self.st or {}).get("model") == "lcd":
+            # Default: lead with the self-signed flash on LCD/OLED (no download
+            # needed). Unknown model falls back to Download.
+            if (self.st or {}).get("model") in ("lcd", "oled"):
                 self.open_selfsign()
             else:
                 self.open_download()
 
         def open_selfsign(self):
             """Confirm (typed FLASH) and start the self-signed flash's first stage.
-            LCD only; if already armed, finishes without re-confirming."""
+            LCD or OLED; if already armed, finishes without re-confirming."""
             if self.busy:
                 self._log("Busy - one job at a time.", "warn"); return
             _ss = read_selfsign_state() or {}
             if _ss.get("phase") == "armed" and os.path.isfile(_ss.get("image", "")):
                 self.start_job("selfsign"); return
             st = self.st or {}
-            if st.get("model") != "lcd":
-                self._log("The self-signed flash is verified on Steam Deck LCD only. "
-                          "On OLED, use Download to flash a QA-signed image.", "bad")
+            if st.get("model") not in ("lcd", "oled"):
+                self._log("Self-signed flash needs a Steam Deck LCD or OLED (model "
+                          "unknown). Use Download instead.", "bad")
                 return
             dlg = SelfSignDialog(self, st)
             if dlg.exec() == QDialog.Accepted:
@@ -2571,7 +2579,7 @@ def build_gui():
                 self._log("That .fd is not QA-signed, so it can't be flashed directly. "
                           "This 'provide a .fd' path is for genuine Insyde QA-signed "
                           "images only. To run a self-signed 32GB BIOS, use the "
-                          "'Self-signed 32GB flash' step instead (LCD only).", "bad")
+                          "'Self-signed 32GB flash' step instead.", "bad")
                 return
             dest = os.path.join(WORK_DIR, os.path.basename(path))
             try:
@@ -2655,11 +2663,11 @@ def build_gui():
                 self.cta.setText("Flash ready - review and apply")
                 self.lead_label.setText(
                     "A BIOS image is prepared. Click to review and type FLASH." + extra)
-            elif (self.st or {}).get("model") == "lcd":
+            elif (self.st or {}).get("model") in ("lcd", "oled"):
                 self.cta.setText("Patch & self-sign 32GB")
                 self.lead_label.setText(
                     "Patch the BIOS on your Deck and self-sign it - no download "
-                    "needed (LCD, two reboots; you'll type FLASH). Or use the "
+                    "needed (two reboots; you'll type FLASH). Or use the "
                     "Download step for a ready-made image." + extra)
             else:
                 self.cta.setText("Get a 32GB BIOS")

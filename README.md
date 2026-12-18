@@ -74,7 +74,7 @@ On FUSE-less setups use `--appimage-extract-and-run`.
 
 ## Usage
 
-**Primary path — self-signed flash (LCD, no download):**
+**Primary path — self-signed flash (LCD and OLED, no download):**
 
 1. Press **Back up BIOS** and copy the backup off the Deck.
 2. Press **Self-signed 32GB flash**. The app patches your installed BIOS, signs
@@ -108,7 +108,7 @@ For a downloaded image the app doesn't modify the BIOS itself — it reads the
 image to show what it contains (BIOS version, SPD patch state, signature, screen
 patches) and drives the official flash tool.
 
-The **self-signed** path (LCD) makes the image instead: it patches the installed
+The **self-signed** path (LCD and OLED) makes the image instead: it patches the installed
 stock BIOS's SPD entries, re-signs **both** signature layers (the inner
 `_IFLASH_BIOSCR2` block and the PE Authenticode certificate) with its own
 certificate, and — because current firmware won't trust that certificate on its

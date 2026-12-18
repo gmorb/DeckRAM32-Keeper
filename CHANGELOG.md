@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.8.0
+
+- **Self-signed flash now also supports the Steam Deck OLED.** Same two-stage
+  flow as LCD: patch the installed stock OLED BIOS (`F7G0114_sign.fd`), sign both
+  layers, arm the helper, stage and reboot.
+  - The OLED 32GB image patches **all nine** SPD slots (the LCD patch flips only
+    the 32GB-capable module slots) — the app now passes all nine indices for
+    OLED and the name-matched slots for LCD.
+  - Verified on the OLED firmware image: the SecureFlash modules are present
+    with the same verification code shape (`SecurityStubDxe`, `SecureFlashDxe`,
+    `SecureFlashCertData` / `SecureFlashSetupMode` strings, the `InsydeVariableLock`
+    setter the UEFI helper patches, `$BVDT$`, `_IFLASH_BIOSCR2`).
+  - The hero button / self-sign dialog / step wording now cover LCD and OLED.
+  - **Not yet run on a real OLED Deck** — the first real attempt is the test.
+    The QA-signed downloader path for OLED is unchanged.
+
 ## 3.7.1
 
 - Review fixes for the self-signed two-stage flow:
