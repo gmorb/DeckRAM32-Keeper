@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.4"
+APP_VERSION  = "3.8.5"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -2017,7 +2017,11 @@ def build_gui():
               "acc": ACCENT, "dim": FAINT, "": "#e8eef6"}
 
     QSS = """
-    QMainWindow, QWidget#root { background: #080b11; }
+    QMainWindow, QWidget#root, QWidget#shell { background: #080b11; }
+    QFrame#toolbar { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                     stop:0 #141c2a, stop:1 #0e141e); border-bottom: 1px solid #202c3e; }
+    QFrame#statusbar { background: #0a0e16; border-top: 1px solid #1b2431; }
+    QLabel#statusmsg { color: #7f90a6; font-size: 11px; background: transparent; }
     QLabel { color: #e9eef7; }
     QLabel#title { font-size: 21px; font-weight: 800; letter-spacing: 0.3px; color: #f4f8ff; }
     QLabel#meta  { color: %(faint)s; font-size: 12px; }
@@ -2062,6 +2066,19 @@ def build_gui():
                     stop:0 #1479d8, stop:1 #1067c0);
     }
     QPushButton#cta:disabled { background: #1b2430; color: #5a6b80; border-color: #243040; }
+
+    QFrame#routep { border: 1px solid #2f9bff; border-radius: 16px;
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #163a5e, stop:1 #112235); }
+
+    QPushButton.pill { border: 1px solid #27344a; border-radius: 12px; padding: 10px 14px;
+        color: #e9eef7; font-size: 13px; font-weight: 700; text-align: center;
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #18202e, stop:1 #121824); }
+    QPushButton.pill:hover { border-color: #3a7bd0;
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1f2b3d, stop:1 #161e2c); }
+    QPushButton.pill:pressed { background: #10151e; }
+    QPushButton.pill:disabled { color: #4a5868; background: #0e131b; border-color: #1a212c; }
+    QPushButton.pilld { color: #ff9d9d; border-color: #4a2733; }
+    QPushButton.pilld:hover { border-color: #b23b3b; }
 
     QPushButton.step {
         text-align: left; border: 1px solid #202c3e; border-radius: 12px;
@@ -2550,29 +2567,43 @@ def build_gui():
             # page scrolls, and the window can shrink well below the content.
             self.setMinimumSize(360, 480)
 
+            # Desktop-app shell: a top toolbar, the scrollable workspace, and a
+            # bottom status bar - all edge to edge, filling the window.
+            central = QWidget(); central.setObjectName("shell")
+            cvl = QVBoxLayout(central); cvl.setContentsMargins(0, 0, 0, 0); cvl.setSpacing(0)
+
+            toolbar = QFrame(); toolbar.setObjectName("toolbar")
+            tb = QHBoxLayout(toolbar); tb.setContentsMargins(18, 9, 16, 9); tb.setSpacing(12)
+            title = QLabel(APP_NAME); title.setObjectName("title")
+            tb.addWidget(title)
+            self.meta = QLabel("Reading system..."); self.meta.setObjectName("meta")
+            tb.addSpacing(6); tb.addWidget(self.meta)
+            tb.addStretch(1)
+            self.pill = QLabel("Checking..."); self.pill.setObjectName("pill")
+            tb.addWidget(self.pill)
+            cvl.addWidget(toolbar)
+
             root = QWidget(); root.setObjectName("root")
             scroll = QScrollArea(); scroll.setObjectName("scroll")
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.NoFrame)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
             scroll.setWidget(root)
-            self.setCentralWidget(scroll)
-            outer = QVBoxLayout(root); outer.setContentsMargins(20, 16, 20, 18); outer.setSpacing(12)
+            cvl.addWidget(scroll, 1)
 
-            # header
-            head = QHBoxLayout()
-            htext = QVBoxLayout(); htext.setSpacing(1)
-            title = QLabel(APP_NAME); title.setObjectName("title")
-            self.meta = QLabel("Reading system..."); self.meta.setObjectName("meta")
-            htext.addWidget(title); htext.addWidget(self.meta)
-            head.addLayout(htext); head.addStretch(1)
-            self.pill = QLabel("Checking..."); self.pill.setObjectName("pill")
-            head.addWidget(self.pill)
-            outer.addLayout(head)
+            statusbar = QFrame(); statusbar.setObjectName("statusbar")
+            sbl = QHBoxLayout(statusbar); sbl.setContentsMargins(18, 5, 18, 5); sbl.setSpacing(12)
+            self.statusleft = QLabel("Ready."); self.statusleft.setObjectName("statusmsg")
+            self.statusright = QLabel(""); self.statusright.setObjectName("statusmsg")
+            sbl.addWidget(self.statusleft); sbl.addStretch(1); sbl.addWidget(self.statusright)
+            cvl.addWidget(statusbar)
+
+            self.setCentralWidget(central)
+            outer = QVBoxLayout(root); outer.setContentsMargins(18, 14, 18, 14); outer.setSpacing(10)
 
             # hero
             hero = QFrame(); hero.setProperty("class", "card")
-            hl = QHBoxLayout(hero); hl.setContentsMargins(22, 18, 22, 18); hl.setSpacing(20)
+            hl = QHBoxLayout(hero); hl.setContentsMargins(22, 13, 22, 13); hl.setSpacing(20)
             left = QVBoxLayout(); left.setSpacing(2)
             bigrow = QHBoxLayout(); bigrow.setSpacing(4)
             self.big = QLabel("--"); self.big.setObjectName("big")
@@ -2594,50 +2625,18 @@ def build_gui():
             for fr, _, _, _ in (self.f_upd, self.f_bak, self.f_pow):
                 factrow.addWidget(fr, 1)
 
-            # primary
-            prim = QFrame(); prim.setProperty("class", "card")
-            pl = QVBoxLayout(prim); pl.setContentsMargins(18, 16, 18, 16); pl.setSpacing(8)
-            self.cta = QPushButton("Get a 32GB BIOS"); self.cta.setObjectName("cta")
-            self.cta.clicked.connect(self.on_cta)
-            self.lead_label = QLabel("Download a QA-signed 32GB image (or pick one), then flashes - "
-                                     "you confirm by typing FLASH.")
-            self.lead_label.setStyleSheet("color:%s;font-size:12px" % MUTED)
-            self.lead_label.setAlignment(Qt.AlignCenter)
-            self.lead_label.setWordWrap(True)
-            pl.addWidget(self.cta); pl.addWidget(self.lead_label)
-
-            # two columns (built below): status + log on the left, steps on the right
-            cols = QHBoxLayout(); cols.setSpacing(16)
-
-            stepcard = QFrame(); stepcard.setProperty("class", "card")
-            sc = QVBoxLayout(stepcard); sc.setContentsMargins(10, 12, 10, 12); sc.setSpacing(6)
-            sh = QLabel("Manual steps"); sh.setStyleSheet("color:%s;font-size:12px;font-weight:600" % MUTED)
-            sc.addWidget(sh)
+            # ---- Action layout (C2): the Flash route is emphasized as a large
+            # highlighted card; Download is the second route; every other action
+            # is a compact pill in the grid below. All action buttons go into
+            # self.step_buttons so set_busy() can disable them together. The
+            # sections stretch to fill 1280x800 (Game Mode) edge to edge.
             self.step_buttons = []
-            STEPS = [
-                ("backup",    "Back up BIOS",        "Dump current firmware first", False),
-                ("block",     "Block updates",       "Stop SteamOS overwriting it (optional)", False),
-                ("selfsign", "Flash 32 GB", "Patch your own BIOS to 32 GB - no download needed", True),
-                ("__download__", "Download a BIOS image", "32 GB (some with CBS/PBS unlock) or stock 16 GB", True),
-                ("__pickflash__", "Flash a BIOS file", "Use a signed .fd you already have", True),
-                ("revert16", "Downgrade to 16 GB", "Undo the mod - flash the stock BIOS back", True),
-                ("__sep__",   "", "", False),
-                ("preflight", "Run pre-flight check","Verify it is safe to flash", False),
-                ("verify_live", "Verify live BIOS",   "Dump flash, confirm patch is live", False),
-                ("guardian",  "Install guardian",    "Alerts if RAM drops (never flashes)", False),
-                ("launcher",  "Add to app menu + Steam", "Launch without a terminal", False),
-                ("unblock",   "Unblock updates",     "Allow SteamOS BIOS updates again", False),
-            ]
-            for act, t, d, danger in STEPS:
-                if act == "__sep__":
-                    line = QFrame(); line.setFrameShape(QFrame.HLine)
-                    line.setStyleSheet("color:#1f2834"); sc.addWidget(line); continue
-                b = QPushButton(); b.setProperty("class", "step danger" if danger else "step")
-                b.setText("%s\n%s" % (t, d))
-                f = QFont(); b.setFont(f)
-                if act == "__flash__":
-                    b.clicked.connect(self.open_flash)
-                elif act == "__pickflash__":
+
+            def mkaction(act, text, danger=False):
+                b = QPushButton(text)
+                b.setProperty("class", "pill pilld" if danger else "pill")
+                b.setCursor(Qt.PointingHandCursor); b.setMinimumHeight(42)
+                if act == "__pickflash__":
                     b.clicked.connect(self.pick_and_flash_provided)
                 elif act == "__download__":
                     b.clicked.connect(self.open_download)
@@ -2647,34 +2646,100 @@ def build_gui():
                     b.clicked.connect(self.open_revert16)
                 else:
                     b.clicked.connect(lambda _=False, a=act: self.start_job(a))
-                sc.addWidget(b); self.step_buttons.append(b)
-            sc.addStretch(1)
+                self.step_buttons.append(b); return b
 
+            # Primary action: a big, CENTERED Flash button inside a full-width
+            # highlighted card - the focal point of the window. The second route
+            # (Download on LCD / experimental self-sign on OLED) is a centered
+            # secondary button just beneath it, with a one-line caption.
+            # update_cta()/on_route2() drive both per model.
+            self.cta = QPushButton("Flash 32 GB"); self.cta.setObjectName("cta")
+            self.cta.clicked.connect(self.on_cta)
+            self.cta.setMinimumHeight(56); self.cta.setMaximumHeight(60)
+            self.cta.setMinimumWidth(440); self.cta.setMaximumWidth(640)
+            self.cta.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+            self.lead_label = QLabel("Patch your own BIOS to 32 GB - no download needed. "
+                                     "You confirm by typing FLASH.")
+            self.lead_label.setStyleSheet("color:#cfe4ff;font-size:13px;background:transparent")
+            self.lead_label.setWordWrap(True); self.lead_label.setAlignment(Qt.AlignHCenter)
+            ph = QLabel("GET TO 32 GB"); ph.setAlignment(Qt.AlignHCenter)
+            ph.setStyleSheet("color:#8fc6ff;font-size:12px;font-weight:700;letter-spacing:1px;background:transparent")
+
+            self.route2_title = QLabel(""); self.route2_title.hide()  # set by update_cta (not shown)
+            self.route2_sub = QLabel("A ready-made signed 32 GB image, or stock 16 GB to revert.")
+            self.route2_sub.setAlignment(Qt.AlignHCenter)
+            self.route2_sub.setStyleSheet("color:%s;font-size:11px;background:transparent" % MUTED)
+            self.route2_btn = QPushButton("Download a BIOS image"); self.route2_btn.setProperty("class", "pill")
+            self.route2_btn.setCursor(Qt.PointingHandCursor); self.route2_btn.setMinimumHeight(44)
+            self.route2_btn.setMinimumWidth(320); self.route2_btn.setMaximumWidth(460)
+            self.route2_btn.clicked.connect(self.on_route2)
+            self.step_buttons.append(self.route2_btn)
+
+            primcard = QFrame(); primcard.setObjectName("routep")
+            pcl = QVBoxLayout(primcard); pcl.setContentsMargins(18, 12, 18, 14); pcl.setSpacing(8)
+            pcl.addStretch(1)
+            pcl.addWidget(ph, 0, Qt.AlignHCenter)
+            pcl.addWidget(self.lead_label, 0, Qt.AlignHCenter)
+            pcl.addSpacing(4)
+            pcl.addWidget(self.cta, 0, Qt.AlignHCenter)
+            pcl.addSpacing(4)
+            pcl.addWidget(self.route2_btn, 0, Qt.AlignHCenter)
+            pcl.addWidget(self.route2_sub, 0, Qt.AlignHCenter)
+            pcl.addStretch(1)
+
+            routes = QVBoxLayout(); routes.addWidget(primcard)
+
+            # Secondary actions - 3x3 pill grid
+            seccard = QFrame(); seccard.setProperty("class", "card")
+            scl = QVBoxLayout(seccard); scl.setContentsMargins(14, 10, 14, 12); scl.setSpacing(7)
+            sh = QLabel("Safety & maintenance")
+            sh.setStyleSheet("color:%s;font-size:12px;font-weight:600;background:transparent" % MUTED)
+            scl.addWidget(sh)
+            grid = QGridLayout(); grid.setSpacing(8)
+            secondary = [
+                ("backup",      "Back up BIOS",            False),
+                ("preflight",   "Run pre-flight check",    False),
+                ("verify_live", "Verify live BIOS",        False),
+                ("__pickflash__", "Flash a BIOS file",     False),
+                ("block",       "Block updates",           False),
+                ("unblock",     "Unblock updates",         False),
+                ("guardian",    "Install guardian",        False),
+                ("launcher",    "Add to app menu + Steam", False),
+                ("revert16",    "Downgrade to 16 GB",      True),
+            ]
+            for i, (act, t, danger) in enumerate(secondary):
+                grid.addWidget(mkaction(act, t, danger), i // 3, i % 3)
+            scl.addLayout(grid); scl.addStretch(1)
+
+            # Activity log
             logcard = QFrame(); logcard.setProperty("class", "card")
             lc = QVBoxLayout(logcard); lc.setContentsMargins(12, 12, 12, 12); lc.setSpacing(6)
             lh = QLabel("Activity"); lh.setStyleSheet("color:%s;font-size:12px;font-weight:600" % MUTED)
             self.log = QTextEdit(); self.log.setObjectName("log"); self.log.setReadOnly(True)
-            self.log.setMinimumHeight(140)
+            self.log.setMinimumHeight(86)
             lc.addWidget(lh); lc.addWidget(self.log, 1)
 
-            # Left column: status (hero + facts + primary action) + the log.
-            # Right column: the manual-steps list. Two columns keep the whole UI
-            # inside 1280x800 (Steam Deck Game Mode) with little or no scrolling;
-            # the outer scroll area is only a fallback for very small windows.
-            leftcol = QVBoxLayout(); leftcol.setSpacing(12)
-            leftcol.addWidget(hero)
-            leftcol.addLayout(factrow)
-            leftcol.addWidget(prim)
-            leftcol.addWidget(logcard, 1)
-            cols.addLayout(leftcol, 5)
-            cols.addWidget(stepcard, 6)
-            outer.addLayout(cols, 1)
+            # Assemble: hero + facts fixed at the top, then the action sections
+            # stretch to fill the window top-to-bottom (between toolbar and
+            # status bar). Extra vertical space favours the Flash card and log.
+            outer.addWidget(hero)
+            outer.addLayout(routes, 5)
+            outer.addWidget(seccard, 2)
+            outer.addWidget(logcard, 4)
+            # The three facts (update / backup / power) now live, colour-coded, in
+            # the bottom status bar (see render_status) rather than their own row,
+            # which keeps the centered Flash action and the log roomy in Game Mode.
 
             # soft drop shadows for depth (one effect per widget)
-            for _c in (hero, prim, stepcard, logcard):
+            for _c in (hero, seccard, logcard):
                 add_shadow(_c, blur=24, dy=6, alpha=140)
-            for _fr, _, _, _ in (self.f_upd, self.f_bak, self.f_pow):
-                add_shadow(_fr, blur=14, dy=3, alpha=110)
+            # accent glow on the primary route to draw the eye
+            try:
+                glow = QGraphicsDropShadowEffect(primcard)
+                glow.setBlurRadius(36); glow.setXOffset(0); glow.setYOffset(0)
+                glow.setColor(QColor(47, 155, 255, 120)); primcard.setGraphicsEffect(glow)
+            except Exception:
+                pass
 
             self.setStyleSheet(QSS)
             self._log("Ready. Follow the steps top to bottom. Nothing is flashed "
@@ -2767,6 +2832,22 @@ def build_gui():
 
             good = modded
             self.pill.setText("32GB active" if good else ("Unknown" if d["ram_gb"] is None else "Needs re-flash"))
+            # desktop-style status bar: verdict on the left, colour-coded system
+            # facts on the right (these replace the old facts row).
+            if hasattr(self, "statusright"):
+                def _seg(text, color):
+                    return '<span style="color:%s">%s</span>' % (color, text)
+                upd = _seg("updates blocked", OK) if blk else _seg("updates allowed", WARN)
+                bak = _seg("backup \u2713", OK) if d["backup"] else _seg("no backup", DANGER)
+                if d["on_ac"] is True:
+                    pw = _seg(("AC %d%%" % d["battery"]) if d["battery"] is not None else "on AC", OK)
+                elif d["on_ac"] is False:
+                    pw = _seg(("battery %d%%" % d["battery"]) if d["battery"] is not None else "on battery", DANGER)
+                else:
+                    pw = _seg("power unknown", WARN)
+                sep = ' &nbsp;&middot;&nbsp; '
+                self.statusright.setText(sep.join((upd, bak, pw)))
+                self.statusleft.setText(self.verdict.text())
             self.update_cta()
 
         # ---- primary button ----
@@ -2785,6 +2866,17 @@ def build_gui():
             # proven Download path; OLED self-signed stays available via the
             # "Flash 32 GB" step (with its experimental warning).
             if (self.st or {}).get("model") == "lcd":
+                self.open_selfsign()
+            else:
+                self.open_download()
+
+        def on_route2(self):
+            """Second route card. LCD: open the downloader. OLED: the experimental
+            self-signed flash (the OLED hero defaults to Download for safety, so
+            this is where OLED self-signed lives, behind its warning dialog)."""
+            if self.busy:
+                self._log("Busy - one job at a time.", "warn"); return
+            if (self.st or {}).get("model") == "oled":
                 self.open_selfsign()
             else:
                 self.open_download()
@@ -2944,6 +3036,26 @@ def build_gui():
                 self.lead_label.setText(
                     "Download a signed 32GB image (or pick one), then flash - you "
                     "confirm by typing FLASH." + extra)
+
+            # Second route card: Download on LCD/unknown; experimental self-sign
+            # on OLED (keeps OLED self-signed reachable without being the default).
+            if hasattr(self, "route2_btn"):
+                if (self.st or {}).get("model") == "oled":
+                    self.route2_title.setText("Patch your own BIOS")
+                    self.route2_sub.setText(
+                        "Experimental - never tested on real OLED hardware. Two-stage "
+                        "self-signed flash of your installed BIOS.")
+                    self.route2_btn.setText("Self-sign flash (experimental)")
+                    self.route2_btn.setProperty("class", "pill pilld")
+                else:
+                    self.route2_title.setText("Download a BIOS image")
+                    self.route2_sub.setText(
+                        "A ready-made signed 32 GB image (some unlock CBS/PBS), or "
+                        "stock 16 GB to revert.")
+                    self.route2_btn.setText("Open downloader")
+                    self.route2_btn.setProperty("class", "pill")
+                self.route2_btn.style().unpolish(self.route2_btn)
+                self.route2_btn.style().polish(self.route2_btn)
 
         # ---- jobs ----
         def start_job(self, action):

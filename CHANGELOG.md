@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.8.5
+
+- **Desktop-app redesign (fills the window, no scrolling in Game Mode).** The UI
+  is now framed like a native desktop app: a top toolbar (title, model/BIOS,
+  status pill) and a bottom status bar (verdict on the left; colour-coded
+  updates / backup / power on the right - these replace the old facts row). The
+  workspace between them fills 1280x800 edge to edge.
+- **Centered Flash action.** "Flash 32 GB" is now a single centered primary
+  button (normal height, not a full-height slab) inside a highlighted, glowing
+  "Get to 32 GB" card - the clear focal point. The second route sits centered
+  just beneath it.
+- **Secondary actions** (back up, pre-flight, verify, flash-a-file, block,
+  unblock, guardian, add-to-menu, downgrade) are a 3x3 pill grid; the activity
+  log is a console panel below.
+- **Download button** reads "Download" (was "Download & use").
+- **OLED safety preserved.** The centered primary follows the per-model default
+  (LCD = self-signed Flash; OLED = proven Download). On OLED the second route
+  becomes "Self-sign flash (experimental)" with its untested-hardware warning,
+  so OLED self-signed stays reachable without ever being the one-click default.
+- No flash logic, signing, preflight or other safety gate changed - layout and
+  styling only.
+
 ## 3.8.4
 
 - **Fix: "Arming the UEFI helper failed" after the 3.8.2 ESP fix.** The AppImage is
