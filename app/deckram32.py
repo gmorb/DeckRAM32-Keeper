@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.0"
+APP_VERSION  = "3.8.1"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -114,6 +114,14 @@ SCREEN_MFR_IDS = {bytes([0x04, 0x11]): "DeckHD", bytes([0x12, 0x6F]): "DeckSight
 # Seeded catalogue of verified QA-signed 32GB images. "sha256"/"md5" are the
 # expected digest of the extracted .fd (checked after download and on cache use).
 KNOWN_IMAGES = [
+    {"id": "evlav-F7A0133-stock16", "maintainer": "valve-evlaV",
+     "title": "F7A0133 stock (16GB) - revert LCD to stock",
+     "url": "https://gitlab.com/evlaV/jupiter-hw-support/-/raw/5c14655a762870754f9d8574682b6727cb640904/usr/share/jupiter_bios/F7A0133_sign.fd",
+     "file": "F7A0133_sign.fd", "bios": "F7A0133", "model": "lcd",
+     "screen": "stock", "ram": "16GB",
+     "md5": "e0888c2513790e38e082d77e4d5755be",
+     "notes": "Official Valve stock BIOS (evlaV mirror, pinned commit). 16GB - "
+              "flashing this REVERTS a 32GB Deck back to stock 16GB."},
     {"id": "stanto-F7G0114-32gb", "maintainer": "stanto",
      "title": "F7G0114 32GB (Steam Deck OLED)",
      "url": "https://www.stanto.com/files/F7G0114_sign_32gb-sb-cbs-pbs.7z",
@@ -504,6 +512,25 @@ def verify_entry_digest(path, entry):
     if entry.get("md5"):
         return digest_of(path, "md5") == entry["md5"]
     return True
+
+
+def trusted_catalog_entry(path):
+    """Return the KNOWN_IMAGES entry this file's checksum matches, else None.
+
+    Only entries that carry a real digest can match: a byte-for-byte match with
+    a vetted catalogue image (e.g. genuine Valve stock) means the firmware will
+    accept it even though it is production-signed rather than QA-signed. A bare
+    entry with no digest never trusts a file. This is the ONLY way the QA gate
+    is relaxed - never trust an image on filename, size, or self-signing."""
+    try:
+        for e in KNOWN_IMAGES:
+            if not (e.get("sha256") or e.get("md5")):
+                continue
+            if verify_entry_digest(path, e):
+                return e
+    except Exception:
+        pass
+    return None
 
 
 def extract_7z(archive_path, outdir):
@@ -1023,12 +1050,19 @@ def job_flash(j, patched):
     # firmware deletes a plain-NV SecureFlashCertData before verification), so it
     # has been removed. A self-signed image is refused here rather than staged.
     qa_signed = is_qa_signed(patched)
-    if not qa_signed:
-        j.add("This image is NOT QA-signed. Self-signed images cannot be flashed "
-              "on current Steam Deck firmware (there is no working path), so the "
-              "flash is refused. Use a QA-signed image - Download one, or pick a "
-              "known-good QA-signed .fd.", "bad")
+    trusted = None if qa_signed else trusted_catalog_entry(patched)
+    if not qa_signed and not trusted:
+        j.add("This image is NOT QA-signed and does not match any known-good "
+              "catalogue image. Self-signed images cannot be flashed on current "
+              "Steam Deck firmware (there is no working path), so the flash is "
+              "refused. Use a QA-signed image - Download one, or pick a known-good "
+              ".fd.", "bad")
         return False
+    if trusted and not qa_signed:
+        j.add("Flashing genuine Valve stock (%s), verified by checksum against the "
+              "catalogue. This reverts the Deck to stock %s."
+              % (trusted.get("title") or trusted.get("bios") or "?",
+                 trusted.get("ram") or ""), "warn")
     # The image must be for this model: an F7A (LCD) image on an OLED, or vice
     # versa, is the wrong firmware family.
     info = image_info(patched) or {}
@@ -1329,6 +1363,51 @@ def job_selfsign(j):
     return _selfsign_prepare_and_arm(j)
 
 
+def job_revert16(j):
+    """Flash the installed stock BIOS to undo the 32 GB mod (back to 16 GB).
+
+    The stock BIOS already on the device is genuine Valve firmware, so h2offt
+    flashes it directly - no signing or self-sign path needed. Gated behind the
+    same pre-flight + backup checks as a flash."""
+    j.set_step("revert16")
+    st = gather_status()
+    _, blockers = preflight_checks(st)
+    if blockers:
+        for b in blockers:
+            j.add("BLOCKED: %s - %s" % (b["label"], b["detail"]), "bad")
+        j.add("Downgrade refused by pre-flight checks.", "bad"); return False
+    if not (st.get("backup") or j.backup_ok):
+        j.add("No valid BIOS backup found. Make a backup first.", "bad"); return False
+    stock = find_stock_bios(st.get("model"))
+    if not stock or _safe_size(stock) < MIN_BIOS_BYTES:
+        j.add("Could not find the installed stock BIOS to revert to.", "bad"); return False
+    ensure_polkit_agent()
+    j.add("Reverting to the stock 16 GB BIOS: %s" % stock, "acc")
+    # Clear any leftover self-signed SecureFlash state, then flash the genuine
+    # stock image (firmware verifies it natively) and let h2offt reboot.
+    script = (
+        "set -e; "
+        "for v in SecureFlashCertData SecureFlashSetupMode; do "
+        "p=/sys/firmware/efi/efivars/$v-382af2bb-ffff-abcd-aaee-cce099338877; "
+        "if [ -e $p ]; then chattr -i $p 2>/dev/null || true; "
+        "rm -f $p 2>/dev/null || true; fi; done; "
+        "%s %s -all" % (shlex.quote(H2OFFT), shlex.quote(stock))
+    )
+    try:
+        with open(FLASH_MARKER, "w") as f:
+            json.dump({"at": datetime.datetime.now().isoformat(timespec="seconds"),
+                       "file": os.path.basename(stock), "path": stock,
+                       "mode": "revert-stock-16gb", "sha256": sha256_file(stock)}, f)
+    except Exception:
+        pass
+    rc = j.popen_stream("flash", privileged(["bash", "-c", script]))
+    if rc == 0:
+        j.add("Stock BIOS staged. The Deck reboots and comes back at 16 GB.", "ok")
+    else:
+        j.add("Revert reported an error - the current BIOS is still intact.", "bad")
+    return rc == 0
+
+
 def job_verify_live(j):
     """Dump the LIVE SPI flash and check whether the 32GB SPD patch is in it.
 
@@ -1493,10 +1572,12 @@ def job_download(j):
              info.get("screen") or "stock",
              "32GB patched" if info.get("is_32gb") else "NOT 32GB patched"),
           "acc" if qa else "warn")
-    if not qa:
-        j.add("This image is NOT QA-signed. Self-signed images cannot be flashed on "
-              "current Steam Deck firmware, so it will not be staged. Pick a "
-              "QA-signed image instead.", "bad")
+    trusted = None if qa else trusted_catalog_entry(dest)
+    if not qa and not trusted:
+        j.add("This image is NOT QA-signed and does not match any known-good "
+              "catalogue image. Self-signed images cannot be flashed on current "
+              "Steam Deck firmware, so it will not be staged. Pick a QA-signed or "
+              "known stock image instead.", "bad")
         return False
     staged = os.path.join(WORK_DIR, fname)
     try:
@@ -1505,8 +1586,15 @@ def job_download(j):
     except Exception as ex:
         j.add("Could not stage the image: %s" % ex, "bad"); return False
     j.last_patched = staged
-    j.add("Ready to flash: %s (QA-signed - flashes directly, firmware-verified)."
-          % os.path.basename(staged), "ok")
+    if qa:
+        j.add("Ready to flash: %s (QA-signed - flashes directly, firmware-verified)."
+              % os.path.basename(staged), "ok")
+    else:
+        j.add("Ready to flash: %s (genuine Valve stock, %s - firmware-verified by "
+              "checksum). NOTE: this is a %s image; flashing it REVERTS your Deck to "
+              "stock. To stay 32 GB, use a 32 GB image instead."
+              % (os.path.basename(staged), e.get("ram") or "stock",
+                 e.get("ram") or "stock"), "warn")
     if not (e.get("sha256") or e.get("md5")):
         j.add("NOTE: no known checksum for this image (scraped from the maintainer "
               "page) - integrity not verified against a known digest.", "warn")
@@ -1876,6 +1964,7 @@ JOB_FUNCS = {
     "unblock":   job_unblock,
     "preflight": job_preflight,
     "selfsign":  job_selfsign,
+    "revert16":  job_revert16,
     "verify_live": job_verify_live,
     "download":    job_download,
     "catalog":     job_refresh_catalog,
@@ -2151,18 +2240,17 @@ def build_gui():
         self-signed flow too, and spells out that it's two reboots."""
         def __init__(self, parent, st):
             super().__init__(parent)
-            self.setWindowTitle("Confirm self-signed flash")
+            self.setWindowTitle("Confirm 32 GB flash")
             self.setModal(True); self.setMinimumWidth(460)
             lay = QVBoxLayout(self); lay.setContentsMargins(22, 22, 22, 22); lay.setSpacing(10)
-            h = QLabel("Self-signed 32GB flash")
+            h = QLabel("Flash 32 GB")
             h.setStyleSheet("font-size:18px;font-weight:600;color:%s" % DANGER)
             lay.addWidget(h)
-            p = QLabel("This patches the BIOS already on your Deck, signs it with the "
-                       "app's own certificate, and uses a one-time UEFI helper so the "
-                       "firmware accepts it. It takes TWO reboots: arm now, then reopen "
-                       "the app and press Finish self-signed flash. Flashing firmware "
-                       "can brick the Deck - keep the charger plugged in and a backup "
-                       "copied off the device.")
+            p = QLabel("This patches the BIOS already on your Deck for 32 GB and signs "
+                       "it, using a one-time UEFI helper so the firmware accepts it. It "
+                       "takes TWO reboots: start now, then reopen the app and press "
+                       "Finish. Flashing firmware can brick the Deck - keep the charger "
+                       "plugged in and a backup copied off the device.")
             p.setWordWrap(True); p.setStyleSheet("color:%s;font-size:13px" % MUTED)
             lay.addWidget(p)
 
@@ -2173,6 +2261,16 @@ def build_gui():
             lay.addWidget(mark("ok" if st.get("model") in ("lcd", "oled") else "bad",
                                {"lcd": "Steam Deck LCD", "oled": "Steam Deck OLED"}.get(
                                    st.get("model"), "Unknown model - LCD or OLED only")))
+            if st.get("model") == "oled":
+                ow = QLabel("EXPERIMENTAL on OLED: this exact flow is proven on the LCD "
+                            "but has NOT yet been tested on a real OLED Deck. If you're "
+                            "not prepared to recover with a hardware programmer, use "
+                            "'Download a BIOS image' (the OLED QA image is proven) "
+                            "instead.")
+                ow.setWordWrap(True)
+                ow.setStyleSheet("color:%s;font-size:12px;background:#2a1416;"
+                                 "border:1px solid #4a2327;border-radius:10px;padding:10px" % DANGER)
+                lay.addWidget(ow)
             lay.addWidget(mark("ok" if st.get("backup") else "bad",
                                "Backup present" if st.get("backup") else "No backup - make one first"))
             lay.addWidget(mark("ok" if st.get("on_ac") is True else "bad" if st.get("on_ac") is False else "warn",
@@ -2207,18 +2305,67 @@ def build_gui():
         _changed = FlashDialog._changed
         _try_accept = FlashDialog._try_accept
 
+    class RevertDialog(QDialog):
+        """Typed-FLASH confirmation for downgrading back to the stock 16 GB BIOS."""
+        def __init__(self, parent, st):
+            super().__init__(parent)
+            self.setWindowTitle("Confirm downgrade to 16 GB")
+            self.setModal(True); self.setMinimumWidth(460)
+            lay = QVBoxLayout(self); lay.setContentsMargins(22, 22, 22, 22); lay.setSpacing(10)
+            h = QLabel("Downgrade to 16 GB")
+            h.setStyleSheet("font-size:18px;font-weight:600;color:%s" % DANGER)
+            lay.addWidget(h)
+            p = QLabel("This flashes the stock BIOS already installed on your Deck and "
+                       "returns it to 16 GB - it UNDOES the 32 GB mod. Your extra RAM "
+                       "chips stay soldered on, but the firmware will only use 16 GB "
+                       "until you flash a 32 GB image again. Keep the charger plugged in "
+                       "and a backup copied off the device.")
+            p.setWordWrap(True); p.setStyleSheet("color:%s;font-size:13px" % MUTED)
+            lay.addWidget(p)
+
+            def mark(level, text):
+                dot = {"ok": OK, "bad": DANGER, "warn": WARN}[level]
+                q = QLabel("●  " + text); q.setStyleSheet("color:%s;font-size:12px" % dot)
+                return q
+            lay.addWidget(mark("ok" if st.get("backup") else "bad",
+                               "Backup present" if st.get("backup") else "No backup - make one first"))
+            lay.addWidget(mark("ok" if st.get("on_ac") is True else "bad" if st.get("on_ac") is False else "warn",
+                               "On AC power" if st.get("on_ac") is True
+                               else "On battery - plug in" if st.get("on_ac") is False else "Power unknown"))
+
+            typ = QLabel('Type <b style="color:%s">FLASH</b> to proceed.' % DANGER)
+            typ.setStyleSheet("font-size:13px"); lay.addWidget(typ)
+            self.cf = QLineEdit(); self.cf.setObjectName("cf")
+            self.cf.setPlaceholderText("type FLASH")
+            self.cf.textChanged.connect(self._changed)
+            lay.addWidget(self.cf)
+            if IS_GAME_MODE:
+                lay.addLayout(self._keyboard())
+            row = QHBoxLayout()
+            cancel = QPushButton("Cancel"); cancel.setObjectName("cancel")
+            cancel.clicked.connect(self.reject)
+            self.go = QPushButton("Downgrade to 16 GB"); self.go.setObjectName("go")
+            self.go.setProperty("armed", "false")
+            self.go.clicked.connect(self._try_accept)
+            row.addWidget(cancel); row.addWidget(self.go); lay.addLayout(row)
+            self.setStyleSheet(QSS)
+
+        _keyboard = FlashDialog._keyboard
+        _changed = FlashDialog._changed
+        _try_accept = FlashDialog._try_accept
+
     class DownloadDialog(QDialog):
         """Pick a maintainer, choose a 32GB image, download from cache or the web."""
         def __init__(self, parent, device_model=None):
             super().__init__(parent)
             self.device_model = device_model
-            self.setWindowTitle("Download a 32GB BIOS")
+            self.setWindowTitle("Download a BIOS image")
             self.setModal(True)
             self.setMinimumWidth(560)
             self.selected = None
             self.entries = []
             lay = QVBoxLayout(self); lay.setContentsMargins(20, 20, 20, 20); lay.setSpacing(8)
-            h = QLabel("Signed 32GB BIOS images (QA-signed - flash directly, no NVRAM injection)")
+            h = QLabel("Signed BIOS images - QA-signed 32 GB (some unlock CBS/PBS) and stock 16 GB")
             h.setWordWrap(True); h.setStyleSheet("font-size:14px;font-weight:600;color:#e8eef6")
             lay.addWidget(h)
             row = QHBoxLayout()
@@ -2228,6 +2375,12 @@ def build_gui():
                 self.src.addItem(src["label"], key)
             self.src.currentIndexChanged.connect(self._fill)
             row.addWidget(self.src, 1)
+            self.ram = QComboBox()
+            self.ram.addItem("32 GB (mod)", "32GB")
+            self.ram.addItem("16 GB (stock)", "16GB")
+            self.ram.addItem("All sizes", "")
+            self.ram.currentIndexChanged.connect(self._fill)
+            row.addWidget(self.ram)
             self.refresh_btn = QPushButton("Refresh list")
             self.refresh_btn.clicked.connect(self._refresh)
             row.addWidget(self.refresh_btn)
@@ -2249,10 +2402,12 @@ def build_gui():
 
         def _fill(self):
             key = self.src.currentData() or ""
+            ram = self.ram.currentData()
             model = getattr(self, "device_model", None)
             self.entries = [e for e in fetch_catalog()
                             if (not key or e.get("maintainer") == key)
-                            and (not model or entry_model(e) == model)]
+                            and (not model or entry_model(e) == model)
+                            and (not ram or (e.get("ram") or "32GB") == ram)]
             self.listw.clear()
             self.entries.sort(key=lambda e: (e.get("bios") or "", e.get("screen") == "stock"), reverse=True)
             for e in self.entries:
@@ -2381,10 +2536,10 @@ def build_gui():
             STEPS = [
                 ("backup",    "Back up BIOS",        "Dump current firmware first", False),
                 ("block",     "Block updates",       "Stop SteamOS overwriting it (optional)", False),
-                ("selfsign", "Self-signed 32GB flash", "Patch your BIOS & self-sign it - no download (LCD, 2 reboots)", True),
-                ("__download__", "Download 32GB BIOS", "Or get a ready-made QA-signed image", True),
-                ("__flash__", "Flash downloaded BIOS", "Flash the prepared/downloaded image", True),
-                ("__pickflash__", "Flash a provided .fd", "Flash a QA-signed BIOS you supply", True),
+                ("selfsign", "Flash 32 GB", "Patch your own BIOS to 32 GB - no download needed", True),
+                ("__download__", "Download a BIOS image", "32 GB (some with CBS/PBS unlock) or stock 16 GB", True),
+                ("__pickflash__", "Flash a BIOS file", "Use a signed .fd you already have", True),
+                ("revert16", "Downgrade to 16 GB", "Undo the mod - flash the stock BIOS back", True),
                 ("__sep__",   "", "", False),
                 ("preflight", "Run pre-flight check","Verify it is safe to flash", False),
                 ("verify_live", "Verify live BIOS",   "Dump flash, confirm patch is live", False),
@@ -2407,6 +2562,8 @@ def build_gui():
                     b.clicked.connect(self.open_download)
                 elif act == "selfsign":
                     b.clicked.connect(self.open_selfsign)
+                elif act == "revert16":
+                    b.clicked.connect(self.open_revert16)
                 else:
                     b.clicked.connect(lambda _=False, a=act: self.start_job(a))
                 sc.addWidget(b); self.step_buttons.append(b)
@@ -2526,9 +2683,11 @@ def build_gui():
             if self._prepared_patch and os.path.isfile(self._prepared_patch):
                 # A QA image is already prepared this session: go straight to flash.
                 self.open_flash(); return
-            # Default: lead with the self-signed flash on LCD/OLED (no download
-            # needed). Unknown model falls back to Download.
-            if (self.st or {}).get("model") in ("lcd", "oled"):
+            # Default: lead with the 32 GB flash on LCD (proven). OLED self-signed
+            # is not yet hardware-proven, so OLED (and unknown) default to the
+            # proven Download path; OLED self-signed stays available via the
+            # "Flash 32 GB" step (with its experimental warning).
+            if (self.st or {}).get("model") == "lcd":
                 self.open_selfsign()
             else:
                 self.open_download()
@@ -2549,6 +2708,14 @@ def build_gui():
             dlg = SelfSignDialog(self, st)
             if dlg.exec() == QDialog.Accepted:
                 self.start_job("selfsign")
+
+        def open_revert16(self):
+            """Confirm (typed FLASH) and flash the stock BIOS to go back to 16 GB."""
+            if self.busy:
+                self._log("Busy - one job at a time.", "warn"); return
+            dlg = RevertDialog(self, self.st or {})
+            if dlg.exec() == QDialog.Accepted:
+                self.start_job("revert16")
 
         def pick_and_flash_provided(self):
             """Let the user flash a QA-signed BIOS .fd they supply (a known-good,
@@ -2575,11 +2742,17 @@ def build_gui():
                 self._log("That file isn't a Steam Deck .fd (no PE header). Aborted.", "bad")
                 return
             os.makedirs(WORK_DIR, exist_ok=True)
+            if (image_info(path) or {}).get("is_32gb") is False:
+                self._log("That's a stock / 16 GB BIOS, not a 32 GB image. Flashing it "
+                          "would undo your 32 GB mod. To go back to stock, use "
+                          "'Downgrade to 16 GB'. To go 32 GB, use 'Flash 32 GB' or "
+                          "'Download a BIOS image'.", "bad")
+                return
             if not is_qa_signed(path):
                 self._log("That .fd is not QA-signed, so it can't be flashed directly. "
-                          "This 'provide a .fd' path is for genuine Insyde QA-signed "
-                          "images only. To run a self-signed 32GB BIOS, use the "
-                          "'Self-signed 32GB flash' step instead.", "bad")
+                          "This 'Flash a BIOS file' path is for genuine Insyde QA-signed "
+                          "images only. To make 32 GB from your own BIOS, use the "
+                          "'Flash 32 GB' step instead.", "bad")
                 return
             dest = os.path.join(WORK_DIR, os.path.basename(path))
             try:
@@ -2656,24 +2829,24 @@ def build_gui():
                 pass
             _ss = read_selfsign_state() or {}
             if _ss.get("phase") == "armed":
-                self.cta.setText("Finish self-signed flash")
+                self.cta.setText("Finish 32 GB flash")
                 self.lead_label.setText(
                     "The UEFI helper has run. Click to stage the patched image and reboot.")
             elif ready:
                 self.cta.setText("Flash ready - review and apply")
                 self.lead_label.setText(
                     "A BIOS image is prepared. Click to review and type FLASH." + extra)
-            elif (self.st or {}).get("model") in ("lcd", "oled"):
-                self.cta.setText("Patch & self-sign 32GB")
+            elif (self.st or {}).get("model") == "lcd":
+                self.cta.setText("Flash 32 GB")
                 self.lead_label.setText(
-                    "Patch the BIOS on your Deck and self-sign it - no download "
-                    "needed (two reboots; you'll type FLASH). Or use the "
-                    "Download step for a ready-made image." + extra)
+                    "Patch the BIOS on your Deck to 32 GB - no download needed "
+                    "(two reboots; you'll type FLASH). Or use the Download step for "
+                    "a ready-made image." + extra)
             else:
                 self.cta.setText("Get a 32GB BIOS")
                 self.lead_label.setText(
-                    "Download a QA-signed 32GB image (or pick one), then flash - "
-                    "you confirm by typing FLASH." + extra)
+                    "Download a signed 32GB image (or pick one), then flash - you "
+                    "confirm by typing FLASH." + extra)
 
         # ---- jobs ----
         def start_job(self, action):

@@ -1,5 +1,41 @@
 # Changelog
 
+## 3.8.1
+
+- **Safety: the OLED one-click default is no longer the unproven self-signed
+  flash.** 3.8.0 made self-signed the OLED hero button, but that path has never
+  run on a real OLED Deck (see 3.8.0 note). Per the repo invariant ("don't
+  extend the self-signed path for any scenario not proven on hardware"), the
+  OLED hero button now points at the proven QA-signed **download** path. OLED
+  self-signed is still reachable from the "Flash 32 GB" step, but its dialog now
+  carries an explicit "experimental, never tested on OLED hardware" warning.
+  LCD is unchanged (self-signed is hardware-proven there).
+- **Clearer step buttons.** The red/danger step list was condensed and
+  de-jargoned: "Flash 32 GB", "Download a BIOS image", "Flash a BIOS file",
+  "Downgrade to 16 GB". The word "self-signed" no longer appears on the buttons
+  (it's an implementation detail); the confirm dialogs still explain exactly
+  what will happen.
+- **Downgrade to 16 GB (revert the mod).** New step + confirm dialog that
+  flashes the Deck's *installed* genuine stock BIOS back (firmware-verified),
+  returning a modded Deck to stock 16 GB. Requires a valid backup and passes the
+  same preflight gates as any flash.
+- **Downloader: 16 GB stock images too.** The download dialog gained a size
+  filter (32 GB / 16 GB / all) and now lists a genuine Valve stock 16 GB image
+  (evlaV mirror, pinned commit, checksummed) for reverting. Title generalised
+  from "Download a 32GB BIOS".
+- **Flashing genuine stock no longer blocked by the QA-signed gate.** A stock
+  image is production-signed, not "QA Certificate"-signed, so the old gate
+  refused it even though the firmware accepts it. The gate now also trusts an
+  image whose **checksum matches a vetted catalogue entry** — the only relaxation
+  (never on filename, size, or self-signing). Self-signed images are still
+  refused by the direct path.
+- Picking a 16 GB `.fd` on the "Flash a BIOS file" path now explains it's a
+  stock/revert image and points to "Downgrade to 16 GB" instead of a bare refusal.
+- **CBS/PBS unlock is not added to the self-signed path.** That unlock is a
+  separate BIOS modification (evlaV/smokeless jupiter-bios-unlock), not something
+  the SPD-only patcher does; faking a toggle would be dishonest. To get it, use a
+  downloader image that advertises CBS/PBS unlock.
+
 ## 3.8.0
 
 - **Self-signed flash now also supports the Steam Deck OLED.** Same two-stage

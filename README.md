@@ -74,22 +74,30 @@ On FUSE-less setups use `--appimage-extract-and-run`.
 
 ## Usage
 
-**Primary path — self-signed flash (LCD and OLED, no download):**
+**LCD — primary path, patch your own BIOS (no download):**
 
 1. Press **Back up BIOS** and copy the backup off the Deck.
-2. Press **Self-signed 32GB flash**. The app patches your installed BIOS, signs
-   it, arms a one-time UEFI helper and reboots.
-3. After the reboot, reopen the app and press **Finish self-signed flash**. The
-   Deck reboots again and the firmware applies the image.
+2. Press **Flash 32 GB**. The app patches your installed BIOS, signs it, arms a
+   one-time UEFI helper and reboots.
+3. After the reboot, reopen the app and press **Finish 32 GB flash**. The Deck
+   reboots again and the firmware applies the image.
 4. Use **Verify live BIOS** to confirm the SPD slots are patched.
 
-**Secondary path — a ready-made QA-signed image:**
+**OLED — download a ready-made image (the OLED patch-your-own path is
+experimental and has not been tested on real OLED hardware):**
 
-1. Press **Get a 32GB BIOS**, pick a maintainer and an image for your BIOS
-   release, then **Download & use** — or **Flash a provided .fd** for one you
-   already have. (OLED uses this path.)
+1. Press **Download a BIOS image**, pick a maintainer and an image for your BIOS
+   release, then **Download & use** — or **Flash a BIOS file** for one you
+   already have.
 2. Press **Flash ready - review and apply**, type `FLASH`, confirm, then
    **Verify live BIOS** after the reboot.
+
+The same download path works on LCD, and the LCD patch-your-own path (**Flash
+32 GB**) is available on OLED behind an explicit experimental warning.
+
+**Going back to stock 16 GB:** press **Downgrade to 16 GB** (flashes your Deck's
+installed genuine stock BIOS back), or download a stock 16 GB image from the
+**Download a BIOS image** dialog using its size filter.
 
 Full instructions, recovery notes and safe-operation guidance are in
 [MANUAL.md](MANUAL.md).

@@ -25,10 +25,19 @@ pre-flight checks, and flashes behind a typed confirmation.
 ## Two flashing paths
 
 **QA-signed images** (`job_flash`): `h2offt <image>.fd -all` stages the image and
-the firmware verifies it natively against its built-in QA certificate. The
-QA-only rule for this path stays: `job_flash` refuses non-QA-signed images.
+the firmware verifies it natively against its built-in QA certificate.
+`job_flash` refuses non-QA-signed images, with **one** narrow, checksum-based
+exception: a file whose digest byte-for-byte matches a vetted `KNOWN_IMAGES`
+entry (`trusted_catalog_entry()`) is accepted even if it is production-signed
+rather than QA-signed. This is how genuine Valve **stock** images flash (the
+firmware accepts them, but they lack the "QA Certificate" string `is_qa_signed()`
+looks for). The trust signal is the checksum only — never filename, size, or
+self-signing — and only catalogue entries that carry a real digest can match.
+Self-signed images Keeper produces are still refused by this path.
 
-**Self-signed images** (`job_selfsign`, restored in 3.7.0; LCD proven, OLED via the same path in 3.8.0): patch the installed
+**Self-signed images** (`job_selfsign`, restored in 3.7.0; **LCD proven only** —
+the OLED self-signed path uses the same code but has never been run on a real
+OLED Deck, so it is NOT the OLED default; see "OLED support" below): patch the installed
 stock BIOS for 32 GB, re-sign **both** signature layers (`sign_dual()` in
 `secureflash_resign.py`: `_IFLASH_BIOSCR2` + PE Authenticode) with the bundled
 identity, then arm the UEFI helper. The helper (`sfapp.efi`) flips
@@ -56,11 +65,29 @@ ships none at 32 GB. Because the LCD `CAPABLE_MODULE_PREFIXES` don't match OLED
 memory, `image_info()` and `job_verify_live()` detect a patched OLED by the
 all-entries-at-32GB signal instead; keep that model split if you touch either.
 
-Caveats: this has **not been confirmed on real OLED hardware** — the image is
-verified QA-signed and the flash path is the same `h2offt` call, but the first
-real OLED flash is the true test (backup + CH341A on hand). Never add an OLED
-entry without a real URL and a verified checksum, and never relabel an LCD image
-as OLED or vice versa.
+Caveats: the QA-signed OLED download path is the same `h2offt` call and the
+image is verified QA-signed, but no OLED flash has been confirmed on real OLED
+hardware — the first real OLED flash is the true test (backup + CH341A on hand).
+Never add an OLED entry without a real URL and a verified checksum, and never
+relabel an LCD image as OLED or vice versa.
+
+**OLED self-signed is untested and must not be the default.** 3.8.0 wired the
+OLED hero button to the self-signed path; 3.8.1 reverted that. The OLED
+self-signed code exists and is reachable from the "Flash 32 GB" step, but its
+confirm dialog carries an "experimental, never tested on OLED hardware" warning,
+and the OLED hero button points at the proven QA-signed download path
+(`on_cta`/`update_cta` route `model=="lcd"` to self-sign, OLED to download). Do
+not promote OLED self-signed to a default until it is proven on hardware.
+
+## Reverting to stock 16 GB
+
+Two ways to undo the mod, both firmware-verified:
+- **`job_revert16`** ("Downgrade to 16 GB" step): flashes the Deck's *installed*
+  genuine stock BIOS (`find_stock_bios(model)`), after clearing any SecureFlash
+  efivars. Same preflight gates and typed confirm (`RevertDialog`) as any flash.
+- **Downloading a stock image**: the downloader's size filter (32 GB / 16 GB /
+  all) lists a checksummed Valve stock 16 GB image; it flashes via the
+  `trusted_catalog_entry()` exception above. Flashing a 16 GB image reverts.
 
 ## Never weaken a safety gate
 
