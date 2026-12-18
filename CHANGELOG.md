@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.8.7
+
+- Polish from the v3.8.6 review (no behavioural change beyond the messages):
+  - the self-signed arm now logs the leftover-boot-state message only after the
+    pre-flight / backup gates pass, so "clearing it..." is printed only when the
+    clear will actually run;
+  - the BootOrder restore in the arm script now warns instead of silently
+    degrading when `efibootmgr -o` fails, and says so when there was no
+    `BootOrder` to restore before creating the helper entry.
+
 ## 3.8.6
 
 - **Fix: the Deck could boot into the boot menu after the self-signed "arm"

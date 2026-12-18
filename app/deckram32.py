@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.6"
+APP_VERSION  = "3.8.7"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -1322,7 +1322,6 @@ def _selfsign_prepare_and_arm(j):
     if st.get("model") not in ("lcd", "oled"):
         j.add("Self-signed flash needs a Steam Deck LCD or OLED (model unknown).", "bad")
         return False
-    _log_boot_issues(j, "arming")
     _, blockers = preflight_checks(st)
     if blockers:
         for b in blockers:
@@ -1330,6 +1329,7 @@ def _selfsign_prepare_and_arm(j):
         j.add("Self-signed flash refused by pre-flight checks.", "bad"); return False
     if not (st.get("backup") or j.backup_ok):
         j.add("No valid BIOS backup found. Make a backup first.", "bad"); return False
+    _log_boot_issues(j, "arming")
     tool, stock = st.get("apcb_tool"), find_stock_bios(st.get("model"))
     if not tool or not stock:
         j.add("Could not find the patch tool or the installed stock BIOS.", "bad"); return False
@@ -1416,7 +1416,11 @@ efibootmgr -c -d "$DISK" -p "$PART" -L '%s' -l '\EFI\Insyde\sfapp.efi' >/dev/nul
 # so that, after BootNext runs the helper once, the firmware boots the normal
 # BootOrder again - otherwise the helper entry is tried again and the firmware
 # drops into its boot menu (no Clover assumed; any BootOrder is restored).
-if [ -n "$ORIG_ORDER" ]; then efibootmgr -o "$ORIG_ORDER" >/dev/null 2>&1 || true; fi
+if [ -n "$ORIG_ORDER" ]; then
+  efibootmgr -o "$ORIG_ORDER" >/dev/null 2>&1 || echo "warning: could not restore BootOrder ($ORIG_ORDER)" >&2
+else
+  echo "warning: no BootOrder was found before creating the helper entry" >&2
+fi
 NUM=$(efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | head -1)
 [ -n "$NUM" ] || { echo "no boot entry was created" >&2; exit 1; }
 efibootmgr -n "$NUM" >/dev/null
