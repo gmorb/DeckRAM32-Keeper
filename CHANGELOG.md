@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.7.0
+
+- **Self-signed SecureFlash flashing works again** — and needs no QA key.
+  The self-signed path removed in 3.5.0 was believed impossible; it was
+  re-established on real hardware (Steam Deck LCD): patch the installed stock
+  BIOS, re-sign both signature layers with the bundled certificate, arm a small
+  UEFI helper that writes an Authenticated-Write `SecureFlashCertData` variable,
+  stage with `h2offt -all -N`, reboot. The firmware accepts the image.
+
+  What the working path needs, and the app now does:
+  - the certificate is re-issued with the QA certificate's extensions —
+    `2.5.29.1` AuthorityKeyIdentifier, `basicConstraints CA:TRUE`, `keyUsage`
+    digitalSignature + keyCertSign. Without them the firmware rejected the
+    image;
+  - **both** signature layers are re-signed (`_IFLASH_BIOSCR2` and the PE
+    Authenticode certificate), with the Authenticode hash covering complete
+    sections;
+  - the `SecureFlashCertData` certificate is written as an **Authenticated-Write
+    (AW, attrs `0x17`)** variable by a bundled UEFI helper (`sfapp.efi`), booted
+    once through `BootNext` — Linux cannot write that attribute itself;
+  - `SecureFlashSetupMode = 1` must exist; the image is staged with
+    `h2offt -all -N` so the resign/AW state survives until the reboot.
+
+- New step **Self-signed 32GB flash** (two reboots): the first patches the
+  installed stock BIOS for 32 GB, signs it and arms the helper; the second
+  (`Finish self-signed flash`) stages the image and reboots to apply it.
+- `cryptography`, `secureflash_resign.py` (with the dual-layer `sign_dual()`)
+  and the self-sign identity are bundled again.
+
 ## 3.6.2
 
 - Third-party license compliance: added `NOTICE.md` (every bundled library

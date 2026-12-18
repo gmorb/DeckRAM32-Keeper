@@ -31,11 +31,10 @@ mkdir -p "$APPDIR/usr/lib/python$PYVER"
 mkdir -p "$APPDIR/usr/lib/python$PYVER/site-packages"
 
 echo "== pip install PySide6-Essentials into the bundle =="
-# cryptography was only needed by the removed self-signed signing / re-sign path
-# (see CHANGELOG 3.5.0); the read / verify / QA-flash paths do not use it.
+# cryptography is used to sign patched images for the self-signed SecureFlash path.
 "$PYBIN" -m pip install --quiet --no-cache-dir \
     --target "$APPDIR/usr/lib/python$PYVER/site-packages" \
-    PySide6-Essentials vdf py7zr
+    PySide6-Essentials vdf py7zr cryptography
 
 echo "== prune unused Qt modules to cut size =="
 SP="$APPDIR/usr/lib/python$PYVER/site-packages"
@@ -75,6 +74,10 @@ echo "== vendor the SD-APCB-Tool (no .git, no screenshot) =="
 rm -rf "$APPDIR/opt/SD-APCB-Tool"
 mkdir -p "$APPDIR/opt/SD-APCB-Tool"
 cp "$HERE/../vendor/SD-APCB-Tool/sd_apcb_tool.py" \
+   "$HERE/../vendor/SD-APCB-Tool/secureflash_resign.py" \
+   "$HERE/../vendor/SD-APCB-Tool/selfsign_cert.der" \
+   "$HERE/../vendor/SD-APCB-Tool/selfsign_key.pem" \
+   "$HERE/../vendor/SD-APCB-Tool/sfapp.efi" \
    "$HERE/../vendor/SD-APCB-Tool/LICENSE" \
    "$APPDIR/opt/SD-APCB-Tool/"
 

@@ -22,20 +22,24 @@ orchestrates proven tools:
 The app downloads or accepts a BIOS image, backs up the current firmware, runs
 pre-flight checks, and flashes behind a typed confirmation.
 
-## The single most important invariant: QA-signed only
+## Two flashing paths
 
-**This app flashes only genuine Insyde QA-signed images.** `h2offt <image>.fd
--all` stages the image and the firmware verifies it natively — no re-signing, no
-NVRAM tricks.
+**QA-signed images** (`job_flash`): `h2offt <image>.fd -all` stages the image and
+the firmware verifies it natively against its built-in QA certificate. The
+QA-only rule for this path stays: `job_flash` refuses non-QA-signed images.
 
-The old **self-signed / CVE-2025-4275** path (patch the stock BIOS, re-sign it,
-inject a cert into NVRAM) was **removed in 3.5.0**. It was proven on real
-hardware (SSH to the Deck) to never apply: the firmware deletes a plain-NV
-`SecureFlashCertData` before verification, and authenticated-variable writes
-(AW `0x17` → `EFI_WRITE_PROTECTED`, TA `0x27` → `EFI_SECURITY_VIOLATION`) are
-refused from Linux. **Do not resurrect it** — no `job_patch`, no re-sign helper,
-no `cryptography` dependency — unless someone first demonstrates a working flash
-on actual hardware. `job_flash` must refuse any non-QA-signed image.
+**Self-signed images** (`job_selfsign`, restored in 3.7.0): patch the installed
+stock BIOS for 32 GB, re-sign **both** signature layers (`sign_dual()` in
+`secureflash_resign.py`: `_IFLASH_BIOSCR2` + PE Authenticode) with the bundled
+identity, then arm the UEFI helper. The helper (`sfapp.efi`) flips
+`InsydeVariableLock` and writes `SecureFlashCertData` as an **AW (0x17)**
+variable + `SecureFlashSetupMode=1`; Linux cannot write AW itself. Stage with
+`h2offt -all -N`, reboot — the firmware applies the image. Requirements proven
+on real hardware: the certificate needs the QA-style extensions (`2.5.29.1`
+AKI, `basicConstraints CA:TRUE`, `keyUsage` digitalSignature + keyCertSign),
+the AW cert must be present at verification, and ImageSize must match the
+staged file. `BootNext` must be cleared after the helper runs or the Deck
+boots into the UEFI menu.
 
 ## Steam Deck OLED support
 
@@ -175,7 +179,10 @@ the file fully pruned; don't build on them.
 - The Deck has **two** vfat EFI partitions: `/esp` (64 MB, SteamOS ESP) and
   `/efi` (32 MB, holds `EFI/Insyde/isflash.bin` where h2offt stages). `/efi` is
   small and can be ~full.
-- `h2offt … -all` requests a reboot ~3 s after staging.
+- `h2offt … -all` requests a reboot ~3 s after staging; **use `-all -N`** when
+  more steps must run before the reboot (the self-signed path does).
+- `efibootmgr -c -d <disk> -p <part> -L <label> -l '\EFI\Insyde\sfapp.efi'`
+  + `efibootmgr -n <num>` works on the Deck to run the UEFI helper once.
 - The DMI BIOS version is read from the `$BVDT$` table, so a `32GB` version tag
   there is a valid "did the patched BIOS boot" signal. "Verify live BIOS" reads
   the actual SPD slots from a live SPI dump — that's the definitive check.

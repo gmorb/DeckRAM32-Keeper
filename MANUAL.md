@@ -227,8 +227,9 @@ Use Desktop Mode, or let the app start the KDE polkit agent (it attempts this
 automatically).
 
 **"This image is NOT QA-signed."**
-The file is a self-signed build. Self-signed images cannot be flashed on current
-Steam Deck firmware — download a QA-signed image instead.
+The file is a self-signed build. Use the **Self-signed 32GB flash** step to
+patch, sign and flash the installed stock BIOS with the bundled key, or
+download a QA-signed image instead.
 
 **The flash ran but RAM is still 16 GB.**
 Run **Verify live BIOS**. If the live flash is stock, the image did not apply; if

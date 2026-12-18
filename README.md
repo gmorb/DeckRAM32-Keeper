@@ -23,6 +23,8 @@ behind the usual safety checks.
 
 ## Features
 
+- **Self-signed flashing** — patch the installed stock BIOS and sign it with the
+  bundled key (no QA key, no downloads). Two reboots, all in the app.
 - Download QA-signed 32 GB BIOS images from a catalogue of maintainers, with
   checksum verification and a local cache
 - Flash a known-good BIOS image you supply

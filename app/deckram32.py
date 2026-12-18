@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.6.2"
+APP_VERSION  = "3.7.0"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -1094,6 +1094,205 @@ def job_flash(j, patched):
     return rc == 0
 
 
+
+# --- self-signed SecureFlash path (v3.7.0) ---------------------------------
+SELFSIGN_STATE      = os.path.join(WORK_DIR, "selfsign_state.json")
+SELFSIGN_BOOT_LABEL = "DeckRAM32 SelfSign"
+SELFSIGN_EFI_REL    = "EFI/Insyde/sfapp.efi"
+SELFSIGN_SETUP_PATH = "/sys/firmware/efi/efivars/SecureFlashSetupMode-382af2bb-ffff-abcd-aaee-cce099338877"
+SELFSIGN_CERT_PATH  = "/sys/firmware/efi/efivars/SecureFlashCertData-382af2bb-ffff-abcd-aaee-cce099338877"
+
+
+def selfsign_asset(name):
+    tool = find_apcb_tool()
+    if not tool:
+        return None
+    pth = os.path.join(os.path.dirname(tool), name)
+    return pth if os.path.isfile(pth) else None
+
+
+def load_resign_module():
+    pth = selfsign_asset("secureflash_resign.py")
+    if not pth:
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("secureflash_resign", pth)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def read_selfsign_state():
+    try:
+        with open(SELFSIGN_STATE) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def write_selfsign_state(d):
+    try:
+        os.makedirs(WORK_DIR, exist_ok=True)
+        with open(SELFSIGN_STATE, "w") as f:
+            json.dump(d, f)
+    except Exception:
+        pass
+
+
+def clear_selfsign_state():
+    try:
+        os.remove(SELFSIGN_STATE)
+    except Exception:
+        pass
+
+
+def find_insyde_esp():
+    u"""The ESP that holds EFI/Insyde (where h2offt stages isflash.bin)."""
+    for mnt in ("/efi", "/esp", "/boot/efi"):
+        if os.path.isdir(os.path.join(mnt, "EFI", "Insyde")):
+            return mnt
+    return None
+
+
+
+def _selfsign_stage(j, state):
+    """Second stage of the self-signed path: the UEFI helper has run, so the AW
+    certificate and SecureFlashSetupMode are in place. Stage the image with
+    h2offt (-N: no auto reboot) and reboot so the firmware applies it."""
+    j.set_step("selfsign")
+    img = state.get("image")
+    if not img or not os.path.isfile(img):
+        j.add("The self-signed image is missing - re-run the self-signed flash.", "bad")
+        clear_selfsign_state(); return False
+    if not (os.path.isfile(SELFSIGN_SETUP_PATH) and os.path.isfile(SELFSIGN_CERT_PATH)):
+        j.add("The UEFI helper did not leave its SecureFlash variables - re-run the "
+              "self-signed flash to arm again.", "bad")
+        clear_selfsign_state(); return False
+    ensure_polkit_agent()
+    j.add("Staging the self-signed image and rebooting to let the firmware apply it.", "acc")
+    script = (
+        "set -e; "
+        "%s %s -all -N; "
+        "efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | "
+        "while read n; do efibootmgr -b $n -B >/dev/null 2>&1 || true; done; "
+        "sync; systemctl reboot"
+        % (shlex.quote(H2OFFT), shlex.quote(img), SELFSIGN_BOOT_LABEL)
+    )
+    try:
+        with open(FLASH_MARKER, "w") as f:
+            json.dump({"at": datetime.datetime.now().isoformat(timespec="seconds"),
+                       "file": os.path.basename(img), "path": img,
+                       "mode": "self-signed", "sha256": sha256_file(img)}, f)
+    except Exception:
+        pass
+    clear_selfsign_state()
+    rc = j.popen_stream("stage", privileged(["bash", "-c", script]))
+    if rc == 0:
+        j.add("Flash staged. The Deck is rebooting; the first boot re-trains RAM "
+              "and may sit on the boot logo for a while.", "ok")
+    else:
+        j.add("Staging reported an error - the old BIOS is still intact.", "bad")
+    return rc == 0
+
+
+def _selfsign_prepare_and_arm(j):
+    """First stage: patch the installed stock BIOS for 32 GB, sign BOTH layers
+    with our own (extended) certificate, then arm a one-shot BootNext for the
+    UEFI helper that writes the AW SecureFlashCertData variable. Reboots."""
+    j.set_step("selfsign")
+    st = gather_status()
+    if st.get("model") != "lcd":
+        j.add("The self-signed path is verified on Steam Deck LCD only (not OLED).", "bad")
+        return False
+    _, blockers = preflight_checks(st)
+    if blockers:
+        for b in blockers:
+            j.add("BLOCKED: %s - %s" % (b["label"], b["detail"]), "bad")
+        j.add("Self-signed flash refused by pre-flight checks.", "bad"); return False
+    if not (st.get("backup") or j.backup_ok):
+        j.add("No valid BIOS backup found. Make a backup first.", "bad"); return False
+    tool, stock = st.get("apcb_tool"), find_stock_bios(st.get("model"))
+    if not tool or not stock:
+        j.add("Could not find the patch tool or the installed stock BIOS.", "bad"); return False
+    key = selfsign_asset("selfsign_key.pem")
+    cert = selfsign_asset("selfsign_cert.der")
+    sfapp = selfsign_asset("sfapp.efi")
+    resign = load_resign_module()
+    if not (key and cert and sfapp and resign):
+        j.add("The bundled self-sign assets are missing - this build is broken.", "bad")
+        return False
+    os.makedirs(WORK_DIR, exist_ok=True)
+    base = os.path.basename(stock).replace("_sign.fd", "")
+    out = os.path.join(WORK_DIR, base + "_32GB_selfsign.fd")
+    entries = detect_32gb_entries(stock, tool) or MOD_ENTRIES
+    cmd = [sys.executable, tool, "modify", stock, out, "--target", "32",
+           "--tag", VERSION_TAG, "--signing-key", key]
+    for e in entries:
+        cmd += ["--entry", str(e)]
+    j.add("Patching %s for 32 GB (slots %s)."
+          % (stock, ", ".join(str(e + 1) for e in entries)))
+    rc = j.popen_stream("patch", cmd, cwd=os.path.dirname(tool), clean_env=False)
+    if rc != 0 or _safe_size(out) < MIN_BIOS_BYTES:
+        j.add("Patch failed or produced an undersized file.", "bad"); return False
+    try:
+        from cryptography.hazmat.primitives.serialization import load_pem_private_key
+        with open(key, "rb") as f:
+            k = load_pem_private_key(f.read(), None)
+        with open(cert, "rb") as f:
+            der = f.read()
+        with open(out, "rb") as f:
+            raw = f.read()
+        signed = resign.sign_dual(raw, k, der)
+        with open(out, "wb") as f:
+            f.write(signed)
+    except Exception as e:
+        j.add("Re-signing failed: %s" % e, "bad"); return False
+    j.last_patched = out
+    j.add("Patched and signed (both layers): %s (%.1f MB)" % (out, _safe_size(out) / 1048576), "ok")
+    esp = find_insyde_esp()
+    if not esp:
+        j.add("Could not find the Insyde staging ESP (EFI/Insyde).", "bad"); return False
+    ensure_polkit_agent()
+    dst = os.path.join(esp, SELFSIGN_EFI_REL)
+    script = (
+        "set -e; "
+        "cp %s %s; "
+        "SRC=$(findmnt -no SOURCE %s | head -1); "
+        "DISK=/dev/$(lsblk -no PKNAME $SRC | head -1); "
+        "PART=$(cat /sys/class/block/$(basename $SRC)/partition); "
+        "efibootmgr -c -d $DISK -p $PART -L '%s' -l '\\EFI\\Insyde\\sfapp.efi' >/dev/null; "
+        "NUM=$(efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | head -1); "
+        "efibootmgr -n $NUM; "
+        "sync; systemctl reboot"
+        % (shlex.quote(sfapp), shlex.quote(dst), shlex.quote(esp),
+           SELFSIGN_BOOT_LABEL, SELFSIGN_BOOT_LABEL)
+    )
+    write_selfsign_state({"phase": "armed", "image": out, "esp": esp})
+    j.add("Arming the UEFI helper for the next boot and rebooting...", "acc")
+    rc = j.popen_stream("arm", privileged(["bash", "-c", script]))
+    if rc != 0:
+        clear_selfsign_state()
+        j.add("Arming the UEFI helper failed.", "bad"); return False
+    j.add("Armed. After the reboot, reopen the app and click Finish self-signed flash.", "ok")
+    return True
+
+
+def job_selfsign(j):
+    """Self-signed SecureFlash flash, two stages one reboot apart.
+
+    Stage 1: patch the installed stock BIOS for 32 GB, sign both layers with the
+    bundled certificate, arm the UEFI helper via BootNext, reboot.
+    Stage 2 (after the helper ran): stage the image with h2offt -all -N, reboot.
+    The firmware then applies the self-signed image - no QA key needed.
+    """
+    state = read_selfsign_state() or {}
+    if state.get("phase") == "armed" and os.path.isfile(state.get("image", "")):
+        return _selfsign_stage(j, state)
+    return _selfsign_prepare_and_arm(j)
+
+
 def job_verify_live(j):
     """Dump the LIVE SPI flash and check whether the 32GB SPD patch is in it.
 
@@ -1640,6 +1839,7 @@ JOB_FUNCS = {
     "block":     job_block,
     "unblock":   job_unblock,
     "preflight": job_preflight,
+    "selfsign":  job_selfsign,
     "verify_live": job_verify_live,
     "download":    job_download,
     "catalog":     job_refresh_catalog,
@@ -2086,6 +2286,7 @@ def build_gui():
                 ("__flash__", "Flash 32GB BIOS",     "Needs backup + typed confirm", True),
                 ("__pickflash__", "Flash a provided .fd", "Flash a known-good QA-signed BIOS you supply", True),
                 ("__download__", "Download 32GB BIOS", "Pick a maintainer / cached image", True),
+                ("selfsign", "Self-signed 32GB flash", "Patch stock BIOS, sign with own key (2 reboots)", True),
                 ("__sep__",   "", "", False),
                 ("preflight", "Run pre-flight check","Verify it is safe to flash", False),
                 ("verify_live", "Verify live BIOS",   "Dump flash, confirm patch is live", False),
@@ -2218,6 +2419,9 @@ def build_gui():
         def on_cta(self):
             if self.busy:
                 self._log("Busy - one job at a time.", "warn"); return
+            _ss = read_selfsign_state() or {}
+            if _ss.get("phase") == "armed" and os.path.isdir(os.path.dirname(_ss.get("image", ""))):
+                self.start_job("selfsign"); return
             if self._prepared_patch and os.path.isfile(self._prepared_patch):
                 # An image is already prepared this session: go straight to the
                 # flash confirm dialog.
@@ -2302,7 +2506,7 @@ def build_gui():
             if info.get("is_32gb") is False:
                 notes.append("NOT 32GB-patched")
             if info.get("qa_signed") is False:
-                notes.append("self-signed - CANNOT be flashed (no working path on current firmware)")
+                notes.append("self-signed - use the Self-signed 32GB flash step")
             scr = info.get("screen") or "stock"
             if scr != "stock":
                 notes.append("%s screen build - only for a %s-modded screen" % (scr, scr))
@@ -2329,7 +2533,12 @@ def build_gui():
                         nxt.get("bios"), nxt.get("maintainer"))
             except Exception:
                 pass
-            if ready:
+            _ss = read_selfsign_state() or {}
+            if _ss.get("phase") == "armed":
+                self.cta.setText("Finish self-signed flash")
+                self.lead_label.setText(
+                    "The UEFI helper has run. Click to stage the patched image and reboot.")
+            elif ready:
                 self.cta.setText("Flash ready - review and apply")
                 self.lead_label.setText(
                     "A BIOS image is prepared. Click to review and type FLASH." + extra)
