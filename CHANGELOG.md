@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.7.1
+
+- Review fixes for the self-signed two-stage flow:
+  - the arm step no longer reboots inside the checked script (a script ending in
+    `systemctl reboot` returns an unreliable exit code that could wipe the
+    just-written armed state); arm is checked first, then it reboots separately;
+  - stale `DeckRAM32 SelfSign` boot entries are deleted before creating a new
+    one, and an empty boot number is guarded;
+  - clicking the hero button before rebooting no longer destroys the arm - a
+    boot-id records whether the Deck has rebooted since arming;
+  - the "provided .fd" path no longer says self-signed has no working path;
+  - CLAUDE.md / AGENTS.md corrected for the two-path reality (patch helpers are
+    no longer vestigial).
+- The self-signed flash is now the primary hero action on LCD, behind a typed
+  **FLASH** confirmation (`SelfSignDialog`) - the "nothing is flashed without
+  typing FLASH" rule now holds for it too. OLED still falls back to Download.
+- README rewritten to lead with self-signed flashing (no maintainer image needed),
+  with the download path secondary; install example bumped to 3.7.1.
+
 ## 3.7.0
 
 - **Self-signed SecureFlash flashing works again** — and needs no QA key.

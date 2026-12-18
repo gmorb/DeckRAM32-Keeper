@@ -15,11 +15,20 @@ trip to the terminal.
 
 SteamOS updates ship a stock BIOS image (`/usr/share/jupiter_bios/F7A0133_sign.fd`
 and friends). The patched tables needed for the 32 GB modules have to be in a
-BIOS image that the firmware will accept, which means it must be signed with a
-certificate the firmware trusts. Community maintainers publish such images for
-the current BIOS releases. This app downloads them, checks them, backs up the
-device, and drives `h2offt` (SteamOS's own flash tool) to apply them, gated
-behind the usual safety checks.
+BIOS image the firmware will accept, which means it must be signed with a
+certificate the firmware trusts.
+
+**New in 3.7.0 — no maintainer image required.** The app can now **patch your
+installed stock BIOS and self-sign it** with its own certificate, then get the
+firmware to accept it through a one-time UEFI helper. You no longer have to wait
+for someone to publish a signed image for your exact BIOS release — the app makes
+one from the BIOS already on your Deck. (Self-signed flashing is proven on the
+Steam Deck **LCD**; on OLED, use the download path below.)
+
+If you'd rather use a ready-made image, the app also **downloads QA-signed 32 GB
+images** from a catalogue of community maintainers, verifies them, and flashes
+those instead. Either way it backs up the device first and drives `h2offt`
+(SteamOS's own flash tool), gated behind the usual safety checks.
 
 ## Features
 
@@ -54,8 +63,8 @@ executing file as program"), click **OK**, then double-click the file to launch.
 Prefer the terminal? `chmod` does the same thing, then run it:
 
 ```sh
-chmod +x DeckRAM32_Keeper-3.6.2-x86_64.AppImage
-./DeckRAM32_Keeper-3.6.2-x86_64.AppImage
+chmod +x DeckRAM32_Keeper-3.7.1-x86_64.AppImage
+./DeckRAM32_Keeper-3.7.1-x86_64.AppImage
 ```
 
 No installation or Python environment is required; the runtime and the patch
@@ -65,12 +74,22 @@ On FUSE-less setups use `--appimage-extract-and-run`.
 
 ## Usage
 
-1. Press **Get a 32GB BIOS**. Pick a maintainer and an image for your BIOS
-   release, then **Download & use**. (Or use **Flash a provided .fd** to pick a
-   QA-signed image you already have.)
-2. Press **Flash ready - review and apply**, type `FLASH` and confirm.
-3. The Deck reboots and shows a flash progress bar. After it comes back, use
-   **Verify live BIOS** to confirm the SPD slots are patched.
+**Primary path — self-signed flash (LCD, no download):**
+
+1. Press **Back up BIOS** and copy the backup off the Deck.
+2. Press **Self-signed 32GB flash**. The app patches your installed BIOS, signs
+   it, arms a one-time UEFI helper and reboots.
+3. After the reboot, reopen the app and press **Finish self-signed flash**. The
+   Deck reboots again and the firmware applies the image.
+4. Use **Verify live BIOS** to confirm the SPD slots are patched.
+
+**Secondary path — a ready-made QA-signed image:**
+
+1. Press **Get a 32GB BIOS**, pick a maintainer and an image for your BIOS
+   release, then **Download & use** — or **Flash a provided .fd** for one you
+   already have. (OLED uses this path.)
+2. Press **Flash ready - review and apply**, type `FLASH`, confirm, then
+   **Verify live BIOS** after the reboot.
 
 Full instructions, recovery notes and safe-operation guidance are in
 [MANUAL.md](MANUAL.md).
@@ -85,9 +104,19 @@ and sign them with the Insyde QA certificate, which the Steam Deck firmware
 trusts natively. `h2offt <image>.fd -all` stages the update; the firmware
 verifies the signature and flashes at the next reboot.
 
-The app does not modify the BIOS image itself. It reads the image to show you
-what it contains (BIOS version, SPD patch state, signature, screen patches) and
-drives the official flash tool.
+For a downloaded image the app doesn't modify the BIOS itself — it reads the
+image to show what it contains (BIOS version, SPD patch state, signature, screen
+patches) and drives the official flash tool.
+
+The **self-signed** path (LCD) makes the image instead: it patches the installed
+stock BIOS's SPD entries, re-signs **both** signature layers (the inner
+`_IFLASH_BIOSCR2` block and the PE Authenticode certificate) with its own
+certificate, and — because current firmware won't trust that certificate on its
+own — installs a one-time UEFI helper that, at the next boot, registers the
+certificate as an authenticated SecureFlash variable the firmware will accept.
+The patched image is then staged with `h2offt` and applied on the following
+reboot. This was reverse-engineered and verified on real LCD hardware; see
+[AGENTS.md](AGENTS.md) for the details and the safety gates around it.
 
 ## Safety
 

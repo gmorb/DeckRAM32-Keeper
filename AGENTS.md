@@ -165,14 +165,13 @@ The real test of any flash change is on an actual Deck; there is no CI for that.
   scraped entries have no checksum and are flagged `[unverified]` — keep that
   distinction, and keep `http_get`'s http/https scheme allowlist.
 
-## Vestigial code — do not rewire
+## Note on the patch helpers
 
-A few read/analysis helpers from the removed self-signed path are still defined
-but unused: `find_stock_bios`, `detect_32gb_entries`, `MOD_ENTRIES`, and the
-`PRIV_DIR`/`RUNTIME_DIR` constants. They are harmless and may be useful for
-diagnostics, but nothing should call them to re-enable stock-BIOS patching or
-self-signed flashing (see the QA-only invariant above). Remove them if you want
-the file fully pruned; don't build on them.
+`find_stock_bios`, `detect_32gb_entries` and `MOD_ENTRIES` were dormant while the
+app was QA-only (3.5–3.6); the **self-signed path (3.7.0) uses them again** to
+patch the installed stock BIOS, so they are live code now — keep them in sync
+with the SPD layout. The `PRIV_DIR`/`RUNTIME_DIR` constants from the old staging
+approach are still unused and can be removed.
 
 ## Hardware facts worth knowing (so you don't repeat dead ends)
 

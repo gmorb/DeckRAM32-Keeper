@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.7.0"
+APP_VERSION  = "3.7.1"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -1148,6 +1148,16 @@ def clear_selfsign_state():
         pass
 
 
+def _current_boot_id():
+    """A value that changes on every boot - used to tell whether the Deck has
+    actually rebooted since the self-signed helper was armed."""
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
 def find_insyde_esp():
     u"""The ESP that holds EFI/Insyde (where h2offt stages isflash.bin)."""
     for mnt in ("/efi", "/esp", "/boot/efi"):
@@ -1167,8 +1177,14 @@ def _selfsign_stage(j, state):
         j.add("The self-signed image is missing - re-run the self-signed flash.", "bad")
         clear_selfsign_state(); return False
     if not (os.path.isfile(SELFSIGN_SETUP_PATH) and os.path.isfile(SELFSIGN_CERT_PATH)):
-        j.add("The UEFI helper did not leave its SecureFlash variables - re-run the "
-              "self-signed flash to arm again.", "bad")
+        # Distinguish "you haven't rebooted yet" from "the helper ran and failed".
+        if state.get("boot_id") and state.get("boot_id") == _current_boot_id():
+            j.add("Not rebooted yet - the UEFI helper runs at boot and sets up "
+                  "SecureFlash. Reboot the Deck first, then click Finish self-signed "
+                  "flash again.", "warn")
+            return False            # keep the armed state so it survives the reboot
+        j.add("The UEFI helper did not set up SecureFlash on the last boot - "
+              "starting over. Run the self-signed flash again to re-arm.", "bad")
         clear_selfsign_state(); return False
     ensure_polkit_agent()
     j.add("Staging the self-signed image and rebooting to let the firmware apply it.", "acc")
@@ -1256,26 +1272,38 @@ def _selfsign_prepare_and_arm(j):
         j.add("Could not find the Insyde staging ESP (EFI/Insyde).", "bad"); return False
     ensure_polkit_agent()
     dst = os.path.join(esp, SELFSIGN_EFI_REL)
+    # Arm WITHOUT rebooting, so success is known from the exit status. A script
+    # that ends in `systemctl reboot` returns an unreliable code (the reboot can
+    # kill it mid-return), which previously could wipe the just-written state and
+    # break the two-stage flow. Also: remove any stale entries from an earlier
+    # attempt first (so BootNext can't point at a dead one), and guard an empty
+    # boot number. The reboot is a separate fire-and-forget call afterwards.
     script = (
         "set -e; "
         "cp %s %s; "
-        "SRC=$(findmnt -no SOURCE %s | head -1); "
-        "DISK=/dev/$(lsblk -no PKNAME $SRC | head -1); "
-        "PART=$(cat /sys/class/block/$(basename $SRC)/partition); "
-        "efibootmgr -c -d $DISK -p $PART -L '%s' -l '\\EFI\\Insyde\\sfapp.efi' >/dev/null; "
+        'SRC=$(findmnt -no SOURCE %s | head -1); '
+        'DISK=/dev/$(lsblk -no PKNAME "$SRC" | head -1); '
+        'PART=$(cat /sys/class/block/"$(basename "$SRC")"/partition); '
+        "efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | "
+        "while read n; do efibootmgr -b \"$n\" -B >/dev/null 2>&1 || true; done; "
+        'efibootmgr -c -d "$DISK" -p "$PART" -L \'%s\' '
+        "-l '\\EFI\\Insyde\\sfapp.efi' >/dev/null; "
         "NUM=$(efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | head -1); "
-        "efibootmgr -n $NUM; "
-        "sync; systemctl reboot"
+        '[ -n "$NUM" ] || { echo "no boot entry was created" >&2; exit 1; }; '
+        'efibootmgr -n "$NUM" >/dev/null'
         % (shlex.quote(sfapp), shlex.quote(dst), shlex.quote(esp),
-           SELFSIGN_BOOT_LABEL, SELFSIGN_BOOT_LABEL)
+           SELFSIGN_BOOT_LABEL, SELFSIGN_BOOT_LABEL, SELFSIGN_BOOT_LABEL)
     )
-    write_selfsign_state({"phase": "armed", "image": out, "esp": esp})
-    j.add("Arming the UEFI helper for the next boot and rebooting...", "acc")
+    j.add("Arming the UEFI helper for the next boot...", "acc")
     rc = j.popen_stream("arm", privileged(["bash", "-c", script]))
     if rc != 0:
-        clear_selfsign_state()
-        j.add("Arming the UEFI helper failed.", "bad"); return False
-    j.add("Armed. After the reboot, reopen the app and click Finish self-signed flash.", "ok")
+        j.add("Arming the UEFI helper failed - no changes were applied.", "bad")
+        return False
+    write_selfsign_state({"phase": "armed", "image": out, "esp": esp,
+                          "boot_id": _current_boot_id()})
+    j.add("Armed. Rebooting to run the UEFI helper; reopen the app afterwards and "
+          "click Finish self-signed flash.", "ok")
+    j.popen_stream("reboot", privileged(["bash", "-c", "sync; systemctl reboot"]))
     return True
 
 
@@ -2109,6 +2137,68 @@ def build_gui():
             if self.cf.text().strip() == "FLASH":
                 self.accept()
 
+    class SelfSignDialog(QDialog):
+        """Typed-FLASH confirmation for the self-signed (patch-your-own-BIOS) path.
+        Keeps the 'nothing is flashed without typing FLASH' invariant for the
+        self-signed flow too, and spells out that it's LCD-only and two reboots."""
+        def __init__(self, parent, st):
+            super().__init__(parent)
+            self.setWindowTitle("Confirm self-signed flash")
+            self.setModal(True); self.setMinimumWidth(460)
+            lay = QVBoxLayout(self); lay.setContentsMargins(22, 22, 22, 22); lay.setSpacing(10)
+            h = QLabel("Self-signed 32GB flash")
+            h.setStyleSheet("font-size:18px;font-weight:600;color:%s" % DANGER)
+            lay.addWidget(h)
+            p = QLabel("This patches the BIOS already on your Deck, signs it with the "
+                       "app's own certificate, and uses a one-time UEFI helper so the "
+                       "firmware accepts it. It takes TWO reboots: arm now, then reopen "
+                       "the app and press Finish self-signed flash. Flashing firmware "
+                       "can brick the Deck - keep the charger plugged in and a backup "
+                       "copied off the device.")
+            p.setWordWrap(True); p.setStyleSheet("color:%s;font-size:13px" % MUTED)
+            lay.addWidget(p)
+
+            def mark(level, text):
+                dot = {"ok": OK, "bad": DANGER, "warn": WARN}[level]
+                q = QLabel("●  " + text); q.setStyleSheet("color:%s;font-size:12px" % dot)
+                return q
+            lay.addWidget(mark("ok" if st.get("model") == "lcd" else "bad",
+                               "Steam Deck LCD" if st.get("model") == "lcd"
+                               else "Not an LCD - self-signed is LCD only"))
+            lay.addWidget(mark("ok" if st.get("backup") else "bad",
+                               "Backup present" if st.get("backup") else "No backup - make one first"))
+            lay.addWidget(mark("ok" if st.get("on_ac") is True else "bad" if st.get("on_ac") is False else "warn",
+                               "On AC power" if st.get("on_ac") is True
+                               else "On battery - plug in" if st.get("on_ac") is False else "Power unknown"))
+            if not st.get("blocked"):
+                nb = QLabel("SteamOS BIOS auto-updates are NOT blocked - a later update "
+                            "can revert this to stock 16GB. Consider 'Block updates' first.")
+                nb.setWordWrap(True)
+                nb.setStyleSheet("color:%s;font-size:12px;background:#2a1416;"
+                                 "border:1px solid #4a2327;border-radius:10px;padding:10px" % DANGER)
+                lay.addWidget(nb)
+
+            typ = QLabel('Type <b style="color:%s">FLASH</b> to proceed.' % DANGER)
+            typ.setStyleSheet("font-size:13px"); lay.addWidget(typ)
+            self.cf = QLineEdit(); self.cf.setObjectName("cf")
+            self.cf.setPlaceholderText("type FLASH")
+            self.cf.textChanged.connect(self._changed)
+            lay.addWidget(self.cf)
+            if IS_GAME_MODE:
+                lay.addLayout(self._keyboard())
+            row = QHBoxLayout()
+            cancel = QPushButton("Cancel"); cancel.setObjectName("cancel")
+            cancel.clicked.connect(self.reject)
+            self.go = QPushButton("Arm self-signed flash"); self.go.setObjectName("go")
+            self.go.setProperty("armed", "false")
+            self.go.clicked.connect(self._try_accept)
+            row.addWidget(cancel); row.addWidget(self.go); lay.addLayout(row)
+            self.setStyleSheet(QSS)
+
+        _keyboard = FlashDialog._keyboard
+        _changed = FlashDialog._changed
+        _try_accept = FlashDialog._try_accept
+
     class DownloadDialog(QDialog):
         """Pick a maintainer, choose a 32GB image, download from cache or the web."""
         def __init__(self, parent, device_model=None):
@@ -2283,10 +2373,10 @@ def build_gui():
             STEPS = [
                 ("backup",    "Back up BIOS",        "Dump current firmware first", False),
                 ("block",     "Block updates",       "Stop SteamOS overwriting it (optional)", False),
-                ("__flash__", "Flash 32GB BIOS",     "Needs backup + typed confirm", True),
-                ("__pickflash__", "Flash a provided .fd", "Flash a known-good QA-signed BIOS you supply", True),
-                ("__download__", "Download 32GB BIOS", "Pick a maintainer / cached image", True),
-                ("selfsign", "Self-signed 32GB flash", "Patch stock BIOS, sign with own key (2 reboots)", True),
+                ("selfsign", "Self-signed 32GB flash", "Patch your BIOS & self-sign it - no download (LCD, 2 reboots)", True),
+                ("__download__", "Download 32GB BIOS", "Or get a ready-made QA-signed image", True),
+                ("__flash__", "Flash downloaded BIOS", "Flash the prepared/downloaded image", True),
+                ("__pickflash__", "Flash a provided .fd", "Flash a QA-signed BIOS you supply", True),
                 ("__sep__",   "", "", False),
                 ("preflight", "Run pre-flight check","Verify it is safe to flash", False),
                 ("verify_live", "Verify live BIOS",   "Dump flash, confirm patch is live", False),
@@ -2307,6 +2397,8 @@ def build_gui():
                     b.clicked.connect(self.pick_and_flash_provided)
                 elif act == "__download__":
                     b.clicked.connect(self.open_download)
+                elif act == "selfsign":
+                    b.clicked.connect(self.open_selfsign)
                 else:
                     b.clicked.connect(lambda _=False, a=act: self.start_job(a))
                 sc.addWidget(b); self.step_buttons.append(b)
@@ -2421,14 +2513,34 @@ def build_gui():
                 self._log("Busy - one job at a time.", "warn"); return
             _ss = read_selfsign_state() or {}
             if _ss.get("phase") == "armed" and os.path.isdir(os.path.dirname(_ss.get("image", ""))):
+                # Stage 2: already armed and confirmed earlier - just finish.
                 self.start_job("selfsign"); return
             if self._prepared_patch and os.path.isfile(self._prepared_patch):
-                # An image is already prepared this session: go straight to the
-                # flash confirm dialog.
-                self.open_flash()
+                # A QA image is already prepared this session: go straight to flash.
+                self.open_flash(); return
+            # Default (3.7.0): lead with the self-signed flash on LCD (no download
+            # needed). OLED has no self-signed path, so fall back to Download.
+            if (self.st or {}).get("model") == "lcd":
+                self.open_selfsign()
             else:
-                # Nothing prepared yet: open the downloader to get a QA-signed image.
                 self.open_download()
+
+        def open_selfsign(self):
+            """Confirm (typed FLASH) and start the self-signed flash's first stage.
+            LCD only; if already armed, finishes without re-confirming."""
+            if self.busy:
+                self._log("Busy - one job at a time.", "warn"); return
+            _ss = read_selfsign_state() or {}
+            if _ss.get("phase") == "armed" and os.path.isfile(_ss.get("image", "")):
+                self.start_job("selfsign"); return
+            st = self.st or {}
+            if st.get("model") != "lcd":
+                self._log("The self-signed flash is verified on Steam Deck LCD only. "
+                          "On OLED, use Download to flash a QA-signed image.", "bad")
+                return
+            dlg = SelfSignDialog(self, st)
+            if dlg.exec() == QDialog.Accepted:
+                self.start_job("selfsign")
 
         def pick_and_flash_provided(self):
             """Let the user flash a QA-signed BIOS .fd they supply (a known-good,
@@ -2456,9 +2568,10 @@ def build_gui():
                 return
             os.makedirs(WORK_DIR, exist_ok=True)
             if not is_qa_signed(path):
-                self._log("That .fd is not QA-signed. Self-signed images cannot be flashed "
-                          "on current Steam Deck firmware (there is no working path), so it "
-                          "is refused. Supply a genuine Insyde QA-signed 32GB image.", "bad")
+                self._log("That .fd is not QA-signed, so it can't be flashed directly. "
+                          "This 'provide a .fd' path is for genuine Insyde QA-signed "
+                          "images only. To run a self-signed 32GB BIOS, use the "
+                          "'Self-signed 32GB flash' step instead (LCD only).", "bad")
                 return
             dest = os.path.join(WORK_DIR, os.path.basename(path))
             try:
@@ -2542,6 +2655,12 @@ def build_gui():
                 self.cta.setText("Flash ready - review and apply")
                 self.lead_label.setText(
                     "A BIOS image is prepared. Click to review and type FLASH." + extra)
+            elif (self.st or {}).get("model") == "lcd":
+                self.cta.setText("Patch & self-sign 32GB")
+                self.lead_label.setText(
+                    "Patch the BIOS on your Deck and self-sign it - no download "
+                    "needed (LCD, two reboots; you'll type FLASH). Or use the "
+                    "Download step for a ready-made image." + extra)
             else:
                 self.cta.setText("Get a 32GB BIOS")
                 self.lead_label.setText(
