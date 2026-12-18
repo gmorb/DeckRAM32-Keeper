@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.8.10
+
+- **Sidebar UI.** Switched the interface to the sidebar layout: a fixed left rail
+  with a live status chip (RAM + verdict pill), the blue pinned **Flash 32 GB**
+  button, and the actions grouped under "Other flash routes" and "Safety &
+  maintenance"; the right pane is the status workspace (hero, fact tiles, and a
+  large activity log). Fills 1280x800 (Game Mode) with no scrolling. Replaces the
+  toolbar / centered-card layout. UI only - no flash, signing, boot or safety
+  logic changed (all of 3.8.6-3.8.9 is intact).
+- **Block / unblock updates** is a single nav that runs the right job for the
+  current state.
+- OLED keeps the safe default (pinned button = Download; "Self-sign flash
+  (experimental)" stays reachable with its warning).
+
 ## 3.8.9
 
 - **Fix: "Staging reported an error - the old BIOS is still intact" even though the
