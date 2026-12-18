@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.8.2
+
+- **Fix: self-signed flash failed with "Could not find the Insyde staging ESP (EFI/Insyde)"**
+  on a Deck where it had never been run before. On SteamOS the `/efi` ESP is
+  mounted `0700` (root-only) and through autofs, so the unprivileged app cannot
+  see `EFI/Insyde` — and `findmnt -no SOURCE /efi` reports the autofs source
+  `systemd-1` instead of the block device. The arm script now resolves the ESP
+  and its block device **as root** (`findmnt -no SOURCE -T <esp>/EFI/Insyde`,
+  `lsblk` / `/sys/class/block/.../partition`), creates `EFI/Insyde` if missing,
+  and copies the UEFI helper there.
+
 ## 3.8.1
 
 - **Safety: the OLED one-click default is no longer the unproven self-signed

@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.1"
+APP_VERSION  = "3.8.2"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -1309,39 +1309,35 @@ def _selfsign_prepare_and_arm(j):
         j.add("Re-signing failed: %s" % e, "bad"); return False
     j.last_patched = out
     j.add("Patched and signed (both layers): %s (%.1f MB)" % (out, _safe_size(out) / 1048576), "ok")
-    esp = find_insyde_esp()
-    if not esp:
-        j.add("Could not find the Insyde staging ESP (EFI/Insyde).", "bad"); return False
     ensure_polkit_agent()
-    dst = os.path.join(esp, SELFSIGN_EFI_REL)
-    # Arm WITHOUT rebooting, so success is known from the exit status. A script
-    # that ends in `systemctl reboot` returns an unreliable code (the reboot can
-    # kill it mid-return), which previously could wipe the just-written state and
-    # break the two-stage flow. Also: remove any stale entries from an earlier
-    # attempt first (so BootNext can't point at a dead one), and guard an empty
-    # boot number. The reboot is a separate fire-and-forget call afterwards.
-    script = (
-        "set -e; "
-        "cp %s %s; "
-        'SRC=$(findmnt -no SOURCE %s | head -1); '
-        'DISK=/dev/$(lsblk -no PKNAME "$SRC" | head -1); '
-        'PART=$(cat /sys/class/block/"$(basename "$SRC")"/partition); '
-        "efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | "
-        "while read n; do efibootmgr -b \"$n\" -B >/dev/null 2>&1 || true; done; "
-        'efibootmgr -c -d "$DISK" -p "$PART" -L \'%s\' '
-        "-l '\\EFI\\Insyde\\sfapp.efi' >/dev/null; "
-        "NUM=$(efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | head -1); "
-        '[ -n "$NUM" ] || { echo "no boot entry was created" >&2; exit 1; }; '
-        'efibootmgr -n "$NUM" >/dev/null'
-        % (shlex.quote(sfapp), shlex.quote(dst), shlex.quote(esp),
-           SELFSIGN_BOOT_LABEL, SELFSIGN_BOOT_LABEL, SELFSIGN_BOOT_LABEL)
-    )
+    # The Deck's /efi ESP is mounted 0700 root-only and through autofs, so the
+    # unprivileged app cannot see EFI/Insyde (and findmnt reports the autofs
+    # source "systemd-1"). Resolve the ESP and its block device inside the
+    # privileged script, and create EFI/Insyde if it does not exist yet.
+    # Arm WITHOUT rebooting, so success is known from the exit status; the reboot
+    # is a separate fire-and-forget call afterwards.
+    script = r"""set -e
+ESP=
+for m in /efi /esp /boot/efi; do [ -d "$m/EFI/Insyde" ] && { ESP="$m"; break; }; done
+if [ -z "$ESP" ]; then for m in /efi /esp /boot/efi; do [ -d "$m/EFI" ] && { ESP="$m"; break; }; done; fi
+[ -n "$ESP" ] || { echo "no ESP with EFI/Insyde was found" >&2; exit 1; }
+mkdir -p "$ESP/EFI/Insyde"
+cp %s "$ESP/EFI/Insyde/sfapp.efi"
+SRC=$(findmnt -no SOURCE -T "$ESP/EFI/Insyde" | tail -1)
+DISK=/dev/$(lsblk -no PKNAME "$SRC" | head -1)
+PART=$(cat /sys/class/block/"$(basename "$SRC")"/partition)
+efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | while read n; do efibootmgr -b "$n" -B >/dev/null 2>&1 || true; done
+efibootmgr -c -d "$DISK" -p "$PART" -L '%s' -l '\EFI\Insyde\sfapp.efi' >/dev/null
+NUM=$(efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | head -1)
+[ -n "$NUM" ] || { echo "no boot entry was created" >&2; exit 1; }
+efibootmgr -n "$NUM" >/dev/null
+""" % (shlex.quote(sfapp), SELFSIGN_BOOT_LABEL, SELFSIGN_BOOT_LABEL, SELFSIGN_BOOT_LABEL)
     j.add("Arming the UEFI helper for the next boot...", "acc")
     rc = j.popen_stream("arm", privileged(["bash", "-c", script]))
     if rc != 0:
         j.add("Arming the UEFI helper failed - no changes were applied.", "bad")
         return False
-    write_selfsign_state({"phase": "armed", "image": out, "esp": esp,
+    write_selfsign_state({"phase": "armed", "image": out,
                           "boot_id": _current_boot_id()})
     j.add("Armed. Rebooting to run the UEFI helper; reopen the app afterwards and "
           "click Finish self-signed flash.", "ok")
