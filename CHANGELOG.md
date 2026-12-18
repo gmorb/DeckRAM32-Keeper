@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.8.4
+
+- **Fix: "Arming the UEFI helper failed" after the 3.8.2 ESP fix.** The AppImage is
+  a per-user FUSE mount (`user_id=1000`), so **root cannot read files inside it** —
+  the arm script runs under `pkexec` and its `cp <appimage>/opt/SD-APCB-Tool/sfapp.efi`
+  failed with Permission denied. The helper is now staged into `~/DeckRAM32/sfapp.efi`
+  (as the user, mode 0644) and the root script copies it from there.
+
 ## 3.8.3
 
 - **UI redesign.** Modernised the whole interface: layered gradient cards, soft

@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.3"
+APP_VERSION  = "3.8.4"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -1309,6 +1309,17 @@ def _selfsign_prepare_and_arm(j):
         j.add("Re-signing failed: %s" % e, "bad"); return False
     j.last_patched = out
     j.add("Patched and signed (both layers): %s (%.1f MB)" % (out, _safe_size(out) / 1048576), "ok")
+    # The AppImage is a per-user FUSE mount (user_id=1000): root - the arm
+    # script runs under pkexec - cannot read files inside it (Permission
+    # denied). Stage the helper into the user's work dir, which root can read.
+    try:
+        sfapp_local = os.path.join(WORK_DIR, "sfapp.efi")
+        if os.path.abspath(sfapp) != os.path.abspath(sfapp_local):
+            copy2(sfapp, sfapp_local)
+        os.chmod(sfapp_local, 0o644)
+        sfapp = sfapp_local
+    except Exception as e:
+        j.add("Could not stage the UEFI helper: %s" % e, "bad"); return False
     ensure_polkit_agent()
     # The Deck's /efi ESP is mounted 0700 root-only and through autofs, so the
     # unprivileged app cannot see EFI/Insyde (and findmnt reports the autofs
