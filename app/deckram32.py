@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.8"
+APP_VERSION  = "3.8.9"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -1101,7 +1101,7 @@ def job_flash(j, patched):
         "echo '== clearing leftover self-signed boot state =='; "
     ) + _boot_clean_shell() + (
         "echo '== staging firmware with h2offt =='; "
-        "%s %s -all; "
+        "%s %s -all || echo 'note: h2offt exited non-zero - staging usually still OK'; "
         "echo '== done; reboot to apply =='"
         % (shlex.quote(H2OFFT), shlex.quote(patched))
     )
@@ -1289,7 +1289,11 @@ def _selfsign_stage(j, state):
     j.add("Staging the self-signed image and rebooting to let the firmware apply it.", "acc")
     script = (
         "set -e; "
-        "%s %s -all -N; "
+        # h2offt returns a NON-ZERO exit code (194) even when it staged fine;
+        # with set -e that aborted the script right here (no entry delete, no
+        # reboot) -> "Staging reported an error". Keep going; staging is
+        # confirmed by SecureFlashInfo below.
+        "%s %s -all -N || echo 'note: h2offt exited non-zero - staging usually still OK'; "
         "efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | "
         "while read n; do efibootmgr -b $n -B >/dev/null 2>&1 || true; done; "
         "efibootmgr -N >/dev/null 2>&1 || true; "
@@ -1482,7 +1486,8 @@ def job_revert16(j):
         "if [ -e $p ]; then chattr -i $p 2>/dev/null || true; "
         "rm -f $p 2>/dev/null || true; fi; done; "
     ) + _boot_clean_shell() + (
-        "%s %s -all" % (shlex.quote(H2OFFT), shlex.quote(stock))
+        "%s %s -all || echo 'note: h2offt exited non-zero - staging usually still OK'"
+        % (shlex.quote(H2OFFT), shlex.quote(stock))
     )
     try:
         with open(FLASH_MARKER, "w") as f:

@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.8.9
+
+- **Fix: "Staging reported an error - the old BIOS is still intact" even though the
+  flash was staged.** `h2offt` returns a non-zero exit code (194) even when it
+  succeeded; with `set -e` the stage script aborted right after h2offt, leaving
+  the helper boot entry in place and never rebooting. The three flash scripts
+  (self-signed stage, QA flash, 16 GB revert) now tolerate h2offt's exit code and
+  continue. Verified on the LCD Deck: the staged self-signed image applied on the
+  next boot (30,902 MB, F7A0133 32GB).
+
 ## 3.8.8
 
 - **Fix: the self-signed helper now resets the machine itself, so the firmware
