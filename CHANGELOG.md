@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.8.6
+
+- **Fix: the Deck could boot into the boot menu after the self-signed "arm"
+  reboot.** `efibootmgr -c` adds the new `DeckRAM32 SelfSign` entry to the
+  **front of BootOrder**. After BootNext ran the helper once, the firmware then
+  tried that entry again from BootOrder and fell into its boot menu instead of
+  SteamOS (the user had to pick the drive by hand). The arm script now saves
+  `BootOrder` before creating the entry and restores it right after, so the
+  helper entry never becomes a boot candidate — whatever the machine's boot
+  order is (no Clover / specific boot manager assumed).
+- **Boot-state hygiene before any flash.** A retry after a failed/abandoned
+  attempt now checks for leftovers and clears them before staging: a stale
+  `BootNext`, a leftover `DeckRAM32 SelfSign` boot entry (or one sitting first
+  in `BootOrder`), and leftover `SecureFlashCertData` / `SecureFlashSetupMode` /
+  `SecureFlashInfo` variables. The Activity log says what was found and fixed,
+  so the user is no longer left blind when a boot landed in the menu. Applies
+  to the self-signed arm, the QA-signed flash and the 16 GB revert.
+
 ## 3.8.5
 
 - **Desktop-app redesign (fills the window, no scrolling in Game Mode).** The UI

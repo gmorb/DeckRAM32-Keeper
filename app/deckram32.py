@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.5"
+APP_VERSION  = "3.8.6"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -1087,16 +1087,19 @@ def job_flash(j, patched):
     if not st_now.get("blocked"):
         j.add("Reminder: BIOS auto-updates are not blocked - SteamOS may revert this on a "
               "later boot. Run 'Block updates' to keep the mod.", "warn")
+    _log_boot_issues(j, "flashing")
     # Genuine Insyde-signed image: h2offt stages it and the firmware verifies it
     # against the built-in QA certificate. Clear any SecureFlash variables left
     # over from an earlier (now-removed) self-signed attempt so they cannot interfere.
     script = (
         "set -e; "
         "echo '== clearing any old SecureFlash NVRAM state =='; "
-        "for v in SecureFlashCertData SecureFlashSetupMode; do "
+        "for v in SecureFlashCertData SecureFlashSetupMode SecureFlashInfo; do "
         "p=/sys/firmware/efi/efivars/$v-382af2bb-ffff-abcd-aaee-cce099338877; "
         "if [ -e $p ]; then chattr -i $p 2>/dev/null || true; "
         "rm -f $p 2>/dev/null || true; fi; done; "
+        "echo '== clearing leftover self-signed boot state =='; "
+    ) + _boot_clean_shell() + (
         "echo '== staging firmware with h2offt =='; "
         "%s %s -all; "
         "echo '== done; reboot to apply =='"
@@ -1201,6 +1204,68 @@ def find_insyde_esp():
 
 
 
+def _boot_clean_shell():
+    """Shell snippet (root, set -e safe) that drops leftover one-shot self-sign
+    boot state: the 'DeckRAM32 SelfSign' boot entry, BootNext, and the
+    SecureFlash variables.  Deleting the entry with efibootmgr -B also removes
+    it from BootOrder, so a stale helper can no longer be tried on every boot.
+    Nothing here assumes a particular boot manager (Clover etc.)."""
+    return (
+        "efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | "
+        "while read n; do efibootmgr -b \"$n\" -B >/dev/null 2>&1 || true; done; "
+        "efibootmgr -N >/dev/null 2>&1 || true; "
+    ) % SELFSIGN_BOOT_LABEL
+
+
+def stale_boot_issues():
+    """Leftover boot state from an earlier (failed or abandoned) flash attempt
+    that can send the Deck into the boot menu instead of SteamOS.  A one-shot
+    self-sign 'arm' creates a 'DeckRAM32 SelfSign' boot entry and sets
+    BootNext; if the attempt never finished, a stale BootNext / helper entry
+    (and, in builds before 3.8.6, its promotion to the front of BootOrder) can
+    make the next boot land in the menu with no visible reason.
+
+    Read-only: efibootmgr and the efivarfs files work unprivileged.  Returns a
+    list of human-readable issue strings ([] when clean)."""
+    issues = []
+    try:
+        rc, out, _ = _run(["efibootmgr"])
+    except Exception:
+        return issues
+    if rc != 0:
+        return issues
+    order, helper = "", []
+    for ln in out.splitlines():
+        t = ln.strip()
+        if t.startswith("BootNext:"):
+            issues.append("stale BootNext = %s (a one-shot helper is still armed)"
+                          % t.split(":", 1)[1].strip())
+        elif t.startswith("BootOrder:"):
+            order = t.split(":", 1)[1].strip()
+        elif t.startswith("Boot") and SELFSIGN_BOOT_LABEL in t:
+            helper.append(t[4:8])
+    if helper:
+        issues.append("leftover '%s' boot entry (%s)"
+                      % (SELFSIGN_BOOT_LABEL, ", ".join(helper)))
+        if order and order.split(",")[0] in helper:
+            issues.append("the helper entry is FIRST in BootOrder (boot menu on "
+                          "every boot)")
+    if os.path.isfile(SELFSIGN_CERT_PATH) or os.path.isfile(SELFSIGN_SETUP_PATH):
+        issues.append("leftover SecureFlash variables from a previous attempt")
+    return issues
+
+
+def _log_boot_issues(j, where):
+    """Report leftover boot state (if any) in the activity log.  The caller's
+    root script then clears it (see _boot_clean_shell())."""
+    issues = stale_boot_issues()
+    if issues:
+        for it in issues:
+            j.add("Leftover boot state from a previous flash: %s" % it, "warn")
+        j.add("Clearing it before %s so the next boot stays on SteamOS." % where, "acc")
+    return issues
+
+
 def _selfsign_stage(j, state):
     """Second stage of the self-signed path: the UEFI helper has run, so the AW
     certificate and SecureFlashSetupMode are in place. Stage the image with
@@ -1227,6 +1292,7 @@ def _selfsign_stage(j, state):
         "%s %s -all -N; "
         "efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | "
         "while read n; do efibootmgr -b $n -B >/dev/null 2>&1 || true; done; "
+        "efibootmgr -N >/dev/null 2>&1 || true; "
         "sync; systemctl reboot"
         % (shlex.quote(H2OFFT), shlex.quote(img), SELFSIGN_BOOT_LABEL)
     )
@@ -1256,6 +1322,7 @@ def _selfsign_prepare_and_arm(j):
     if st.get("model") not in ("lcd", "oled"):
         j.add("Self-signed flash needs a Steam Deck LCD or OLED (model unknown).", "bad")
         return False
+    _log_boot_issues(j, "arming")
     _, blockers = preflight_checks(st)
     if blockers:
         for b in blockers:
@@ -1338,7 +1405,18 @@ SRC=$(findmnt -no SOURCE -T "$ESP/EFI/Insyde" | tail -1)
 DISK=/dev/$(lsblk -no PKNAME "$SRC" | head -1)
 PART=$(cat /sys/class/block/"$(basename "$SRC")"/partition)
 efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | while read n; do efibootmgr -b "$n" -B >/dev/null 2>&1 || true; done
+efibootmgr -N >/dev/null 2>&1 || true
+for v in SecureFlashCertData SecureFlashSetupMode SecureFlashInfo; do
+p=/sys/firmware/efi/efivars/$v-382af2bb-ffff-abcd-aaee-cce099338877
+if [ -e "$p" ]; then chattr -i "$p" 2>/dev/null || true; rm -f "$p" 2>/dev/null || true; fi
+done
+ORIG_ORDER=$(efibootmgr | awk '/^BootOrder:/{print $2}')
 efibootmgr -c -d "$DISK" -p "$PART" -L '%s' -l '\EFI\Insyde\sfapp.efi' >/dev/null
+# efibootmgr -c PREPENDS the new entry to BootOrder. Restore the original order
+# so that, after BootNext runs the helper once, the firmware boots the normal
+# BootOrder again - otherwise the helper entry is tried again and the firmware
+# drops into its boot menu (no Clover assumed; any BootOrder is restored).
+if [ -n "$ORIG_ORDER" ]; then efibootmgr -o "$ORIG_ORDER" >/dev/null 2>&1 || true; fi
 NUM=$(efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | head -1)
 [ -n "$NUM" ] || { echo "no boot entry was created" >&2; exit 1; }
 efibootmgr -n "$NUM" >/dev/null
@@ -1390,14 +1468,16 @@ def job_revert16(j):
         j.add("Could not find the installed stock BIOS to revert to.", "bad"); return False
     ensure_polkit_agent()
     j.add("Reverting to the stock 16 GB BIOS: %s" % stock, "acc")
+    _log_boot_issues(j, "reverting")
     # Clear any leftover self-signed SecureFlash state, then flash the genuine
     # stock image (firmware verifies it natively) and let h2offt reboot.
     script = (
         "set -e; "
-        "for v in SecureFlashCertData SecureFlashSetupMode; do "
+        "for v in SecureFlashCertData SecureFlashSetupMode SecureFlashInfo; do "
         "p=/sys/firmware/efi/efivars/$v-382af2bb-ffff-abcd-aaee-cce099338877; "
         "if [ -e $p ]; then chattr -i $p 2>/dev/null || true; "
         "rm -f $p 2>/dev/null || true; fi; done; "
+    ) + _boot_clean_shell() + (
         "%s %s -all" % (shlex.quote(H2OFFT), shlex.quote(stock))
     )
     try:
