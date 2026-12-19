@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.12"
+APP_VERSION  = "3.8.13"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -2878,7 +2878,7 @@ def build_gui():
                 self.vsub.setText("Nothing to do - you are good.")
             else:
                 self.verdict.setText("Running at stock memory"); self.verdict.setStyleSheet("color:%s;font-size:15px;font-weight:600" % WARN)
-                self.vsub.setText("A SteamOS update likely reset the BIOS. Use Download to flash a QA-signed image.")
+                self.vsub.setText("A SteamOS update likely reset the BIOS. Flash 32 GB to restore the mod.")
 
             model = {"lcd": "Steam Deck LCD", "oled": "Steam Deck OLED"}.get(d["model"], "Model unknown")
             self.meta.setText("%s,  BIOS %s%s" % (model, d["bios"] or "?",
@@ -2937,11 +2937,10 @@ def build_gui():
             if self._prepared_patch and os.path.isfile(self._prepared_patch):
                 # A QA image is already prepared this session: go straight to flash.
                 self.open_flash(); return
-            # Default: lead with the 32 GB flash on LCD (proven). OLED self-signed
-            # is not yet hardware-proven, so OLED (and unknown) default to the
-            # proven Download path; OLED self-signed stays available via the
-            # "Flash 32 GB" step.
-            if (self.st or {}).get("model") == "lcd":
+            # Default: lead with the 32 GB self-signed flash on LCD and OLED - both
+            # are now proven on real hardware (F7A0133 and F7G0114), including the
+            # app-driven OLED run. Unknown models fall back to the Download path.
+            if (self.st or {}).get("model") in ("lcd", "oled"):
                 self.open_selfsign()
             else:
                 self.open_download()
@@ -2954,15 +2953,12 @@ def build_gui():
             self.start_job("unblock" if (self.st or {}).get("blocked") else "block")
 
         def on_route2(self):
-            """Second route card. LCD: open the downloader. OLED: the self-signed
-            flash (the OLED hero defaults to Download for safety, so this is
-            where OLED self-signed lives)."""
+            """Second route card: the Download path. The hero button is the
+            self-signed Flash on both LCD and OLED now, so the second route is the
+            QA-signed downloader for anyone who prefers a ready-made image."""
             if self.busy:
                 self._log("Busy - one job at a time.", "warn"); return
-            if (self.st or {}).get("model") == "oled":
-                self.open_selfsign()
-            else:
-                self.open_download()
+            self.open_download()
 
         def open_selfsign(self):
             """Confirm (typed FLASH) and start the self-signed flash's first stage.
@@ -3111,22 +3107,18 @@ def build_gui():
             elif ready:
                 self.cta.setText("Flash ready")
                 self.lead_label.setText("image prepared - review & type FLASH")
-            elif (self.st or {}).get("model") == "lcd":
+            elif (self.st or {}).get("model") in ("lcd", "oled"):
                 self.cta.setText("Flash 32 GB")
                 self.lead_label.setText("patch your own BIOS - no download")
             else:
                 self.cta.setText("Get a 32GB BIOS")
                 self.lead_label.setText("download a signed image, then flash")
 
-            # Second route card: Download on LCD/unknown; self-sign on OLED
-            # (keeps OLED self-signed reachable without being the default).
+            # Second route card: the Download path on both LCD and OLED now that
+            # self-signed is the proven hero action on each.
             if hasattr(self, "route2_btn"):
-                if (self.st or {}).get("model") == "oled":
-                    self.route2_btn.setText("Self-sign flash")
-                    self.route2_btn.setProperty("class", "nav navd")
-                else:
-                    self.route2_btn.setText("Download a BIOS image")
-                    self.route2_btn.setProperty("class", "nav")
+                self.route2_btn.setText("Download a BIOS image")
+                self.route2_btn.setProperty("class", "nav")
                 self.route2_btn.style().unpolish(self.route2_btn)
                 self.route2_btn.style().polish(self.route2_btn)
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.8.13
+
+- **OLED hero button now leads with self-signed Flash 32 GB, matching LCD.** The
+  app-driven OLED self-signed flow is proven on real hardware (F7G0114, 30,902 MB;
+  3.8.12), so OLED no longer defaults to the Download path. `on_cta`/`update_cta`
+  now route both LCD and OLED to self-sign; **Download a BIOS image** is the
+  secondary route on both. Unknown models still default to Download. UI/routing
+  only - no flash, signing or safety-gate logic changed.
+- Docs: README (intro, Usage, Known issues), CLAUDE.md and AGENTS.md updated to
+  reflect OLED self-signed as a proven default and that the leftover-AW-cert case
+  is now detected and warned (3.8.12).
+
 ## 3.8.12
 
 - **The leftover AW certificate is now surfaced instead of silently ignored.** A

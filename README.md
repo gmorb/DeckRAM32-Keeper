@@ -23,8 +23,8 @@ installed stock BIOS and self-sign it** with its own certificate, then get the
 firmware to accept it through a one-time UEFI helper. You no longer have to wait
 for someone to publish a signed image for your exact BIOS release — the app makes
 one from the BIOS already on your Deck. (Self-signed flashing is proven on both
-the Steam Deck **LCD** (F7A0133) and **OLED** (F7G0114); on OLED the one-click
-hero button still defaults to the download path, with self-signed one tap away.)
+the Steam Deck **LCD** (F7A0133) and **OLED** (F7G0114); the one-click hero button
+leads with self-signed on both, with the download path one tap away.)
 
 If you'd rather use a ready-made image, the app also **downloads QA-signed 32 GB
 images** from a catalogue of community maintainers, verifies them, and flashes
@@ -98,17 +98,11 @@ On FUSE-less setups use `--appimage-extract-and-run`.
    reboots again and the firmware applies the image.
 4. Use **Verify live BIOS** to confirm the SPD slots are patched.
 
-**OLED — both routes work.** The patch-your-own path is proven on a real OLED
-Deck (F7G0114); the ready-made image is the quickest route:
-
-1. Press **Download a BIOS image**, pick a maintainer and an image for your BIOS
-   release, then **Download & use** — or **Flash a BIOS file** for one you
-   already have.
-2. Press **Flash ready - review and apply**, type `FLASH`, confirm, then
-   **Verify live BIOS** after the reboot.
-
-The same download path works on LCD, and the patch-your-own path (**Flash
-32 GB**) works on OLED too (proven on hardware, F7G0114).
+**OLED — same as LCD.** Both routes are proven on a real OLED Deck (F7G0114), so
+OLED behaves exactly like LCD: the **Flash 32 GB** hero button patches and
+self-signs your own BIOS (two reboots, all in the app), and **Download a BIOS
+image** is the alternative if you'd rather flash a ready-made signed image. Either
+way, finish with **Verify live BIOS** after the reboot.
 
 **Going back to stock 16 GB:** press **Downgrade to 16 GB** (flashes your Deck's
 installed genuine stock BIOS back), or download a stock 16 GB image from the
@@ -162,15 +156,12 @@ programmer and the backup image are the recovery path if a flash goes wrong.
   variable in place, and Linux can't delete that kind of variable (`chattr -i` +
   `rm -f` return success but it stays), so the firmware keeps verifying against
   the leftover self-signed certificate and rejects the QA image — the old BIOS
-  stays intact, but the flash appears to do nothing. Seen on OLED. Workaround
-  until it's handled in-app: redo the flash through the **self-signed** path, or
-  overwrite the leftover certificate with the QA image's own certificate before
-  the QA flash. This does not risk the device — a rejected image is simply not
-  applied.
-- **OLED self-signed has been proven on real hardware, but not yet clicked
-  through end-to-end *in the app*** — the OLED proof used the same commands the
-  app's jobs run, staged over SSH. That's why the OLED hero button still defaults
-  to the download path for now.
+  stays intact, but the flash appears to do nothing. Seen on OLED. The app now
+  **detects this and warns** (in the Activity log and the Flash confirm dialog)
+  rather than silently proceeding. Workaround until automatic clearing is added:
+  redo the flash through the **self-signed** path (**Flash 32 GB**), or overwrite
+  the leftover certificate with the QA image's own certificate before the QA
+  flash. This does not risk the device — a rejected image is simply not applied.
 
 ## Building
 
