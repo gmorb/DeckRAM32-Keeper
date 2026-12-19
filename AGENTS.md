@@ -71,13 +71,14 @@ hardware — the first real OLED flash is the true test (backup + CH341A on hand
 Never add an OLED entry without a real URL and a verified checksum, and never
 relabel an LCD image as OLED or vice versa.
 
-**OLED self-signed is untested and must not be the default.** 3.8.0 wired the
-OLED hero button to the self-signed path; 3.8.1 reverted that. The OLED
-self-signed code exists and is reachable from the "Flash 32 GB" step, but its
-confirm dialog carries an "experimental, never tested on OLED hardware" warning,
-and the OLED hero button points at the proven QA-signed download path
-(`on_cta`/`update_cta` route `model=="lcd"` to self-sign, OLED to download). Do
-not promote OLED self-signed to a default until it is proven on hardware.
+**OLED self-signed is hardware-proven (3.8.11) but not the default.** 3.8.0
+wired the OLED hero button to the self-signed path; 3.8.1 reverted that. The
+OLED self-signed flow was proven on a real OLED Deck in 3.8.11 (F7G0114, 32 GB,
+30,902 MB) once `sign_dual()` stopped dropping the 16-byte gap the OLED layout
+keeps between the `_IFLASH_BIOSCR2` certificate and the PE certificate table.
+The OLED hero button still points at the proven QA-signed download path
+(`on_cta`/`update_cta` route `model=="lcd"` to self-sign, OLED to download);
+OLED self-signed is reachable as "Self-sign flash" with no experimental label.
 
 ## Reverting to stock 16 GB
 

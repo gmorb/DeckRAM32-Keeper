@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.8.11
+
+- **Fix: self-signed flash on the Steam Deck OLED.** The OLED BIOS layout keeps a
+  16-byte zero gap between the `_IFLASH_BIOSCR2` certificate and the PE
+  certificate table (the LCD layout has none, the two are adjacent).
+  `sign_dual()` replaced everything from the BIOSCR2 certificate to the end of
+  the file with the new certificate, so the gap disappeared and the OLED
+  firmware rejected the image. It now replaces only the old BIOSCR2
+  WIN_CERTIFICATE in place and preserves whatever follows it. Verified on an OLED
+  Deck: the staged self-signed image applied on the next boot (F7G0114 32GB,
+  30,902 MB).
+- Self-signed flashing is now hardware-proven on both models: LCD (F7A0133) and
+  OLED (F7G0114).
+
 ## 3.8.10
 
 - **Sidebar UI.** Switched the interface to the sidebar layout: a fixed left rail

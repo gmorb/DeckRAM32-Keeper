@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.10"
+APP_VERSION  = "3.8.11"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -2458,11 +2458,9 @@ def build_gui():
                                {"lcd": "Steam Deck LCD", "oled": "Steam Deck OLED"}.get(
                                    st.get("model"), "Unknown model - LCD or OLED only")))
             if st.get("model") == "oled":
-                ow = QLabel("EXPERIMENTAL on OLED: this exact flow is proven on the LCD "
-                            "but has NOT yet been tested on a real OLED Deck. If you're "
-                            "not prepared to recover with a hardware programmer, use "
-                            "'Download a BIOS image' (the OLED QA image is proven) "
-                            "instead.")
+                ow = QLabel("Proven on a real OLED Deck (F7G0114). This still flashes "
+                            "your BIOS: have a backup and a hardware programmer handy; "
+                            "'Download a BIOS image' is the alternative.")
                 ow.setWordWrap(True)
                 ow.setStyleSheet("color:%s;font-size:12px;background:#2a1416;"
                                  "border:1px solid #4a2327;border-radius:10px;padding:10px" % DANGER)
@@ -2907,7 +2905,7 @@ def build_gui():
             # Default: lead with the 32 GB flash on LCD (proven). OLED self-signed
             # is not yet hardware-proven, so OLED (and unknown) default to the
             # proven Download path; OLED self-signed stays available via the
-            # "Flash 32 GB" step (with its experimental warning).
+            # "Flash 32 GB" step.
             if (self.st or {}).get("model") == "lcd":
                 self.open_selfsign()
             else:
@@ -3089,7 +3087,7 @@ def build_gui():
             # on OLED (keeps OLED self-signed reachable without being the default).
             if hasattr(self, "route2_btn"):
                 if (self.st or {}).get("model") == "oled":
-                    self.route2_btn.setText("Self-sign flash (experimental)")
+                    self.route2_btn.setText("Self-sign flash")
                     self.route2_btn.setProperty("class", "nav navd")
                 else:
                     self.route2_btn.setText("Download a BIOS image")

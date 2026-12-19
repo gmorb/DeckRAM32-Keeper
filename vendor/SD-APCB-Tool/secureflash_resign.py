@@ -477,7 +477,11 @@ def sign_dual(data_in: bytes, private_key, cert_der: bytes) -> bytes:
     if i < 0:
         raise ValueError('no _IFLASH_BIOSCR2 block in image')
     cr2 = i + 0x1F
-    old_slot = len(data) - cr2
+    # Replace ONLY the old BIOSCR2 WIN_CERTIFICATE, preserving any bytes that
+    # follow it (the OLED layout keeps a 16-byte zero gap between the end of
+    # this certificate and the PE certificate table; the LCD layout has none).
+    old_wc = struct.unpack_from('<I', data, cr2)[0]
+    old_slot = old_wc
     b = bytearray(data)
     struct.pack_into('<I', b, secdir, 0)
     struct.pack_into('<I', b, secdir + 4, 0)
@@ -486,7 +490,7 @@ def sign_dual(data_in: bytes, private_key, cert_der: bytes) -> bytes:
     pk = _build_pkcs7(h, cert_der, private_key)
     wc = _build_win_certificate(pk)
     delta = len(wc) - old_slot
-    data[cr2:] = wc
+    data[cr2:cr2 + old_slot] = wc
     if len(data) < end:
         data.extend(b'\x00' * (end - len(data)))
     if delta:

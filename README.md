@@ -97,8 +97,8 @@ On FUSE-less setups use `--appimage-extract-and-run`.
    reboots again and the firmware applies the image.
 4. Use **Verify live BIOS** to confirm the SPD slots are patched.
 
-**OLED — download a ready-made image (the OLED patch-your-own path is
-experimental and has not been tested on real OLED hardware):**
+**OLED — both routes work.** The patch-your-own path is proven on a real OLED
+Deck (F7G0114); the ready-made image is the quickest route:
 
 1. Press **Download a BIOS image**, pick a maintainer and an image for your BIOS
    release, then **Download & use** — or **Flash a BIOS file** for one you
@@ -106,8 +106,8 @@ experimental and has not been tested on real OLED hardware):**
 2. Press **Flash ready - review and apply**, type `FLASH`, confirm, then
    **Verify live BIOS** after the reboot.
 
-The same download path works on LCD, and the LCD patch-your-own path (**Flash
-32 GB**) is available on OLED behind an explicit experimental warning.
+The same download path works on LCD, and the patch-your-own path (**Flash
+32 GB**) works on OLED too (proven on hardware, F7G0114).
 
 **Going back to stock 16 GB:** press **Downgrade to 16 GB** (flashes your Deck's
 installed genuine stock BIOS back), or download a stock 16 GB image from the
