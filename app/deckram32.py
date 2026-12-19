@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.11"
+APP_VERSION  = "3.8.12"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -1088,6 +1088,11 @@ def job_flash(j, patched):
         j.add("Reminder: BIOS auto-updates are not blocked - SteamOS may revert this on a "
               "later boot. Run 'Block updates' to keep the mod.", "warn")
     _log_boot_issues(j, "flashing")
+    if _aw_cert_note():
+        j.add("An authenticated SecureFlashCertData variable is present (left over "
+              "from a self-signed flash). Linux cannot delete it, and the firmware "
+              "keeps verifying against it - if this QA flash appears to do nothing, "
+              "redo the flash through Flash 32 GB (self-signed).", "warn")
     # Genuine Insyde-signed image: h2offt stages it and the firmware verifies it
     # against the built-in QA certificate. Clear any SecureFlash variables left
     # over from an earlier (now-removed) self-signed attempt so they cannot interfere.
@@ -1098,6 +1103,9 @@ def job_flash(j, patched):
         "p=/sys/firmware/efi/efivars/$v-382af2bb-ffff-abcd-aaee-cce099338877; "
         "if [ -e $p ]; then chattr -i $p 2>/dev/null || true; "
         "rm -f $p 2>/dev/null || true; fi; done; "
+        "if [ -e /sys/firmware/efi/efivars/SecureFlashCertData-382af2bb-ffff-abcd-aaee-cce099338877 ]; "
+        "then echo 'WARNING: an authenticated SecureFlashCertData survived cleanup - "
+        "a QA flash may be ignored by the firmware (see README Known issues).'; fi; "
         "echo '== clearing leftover self-signed boot state =='; "
     ) + _boot_clean_shell() + (
         "echo '== staging firmware with h2offt =='; "
@@ -1253,6 +1261,19 @@ def stale_boot_issues():
     if os.path.isfile(SELFSIGN_CERT_PATH) or os.path.isfile(SELFSIGN_SETUP_PATH):
         issues.append("leftover SecureFlash variables from a previous attempt")
     return issues
+
+
+def _aw_cert_note():
+    """True when an authenticated SecureFlashCertData is present.  An AW variable
+    cannot be removed from Linux (chattr -i + rm return success but the variable
+    stays), so a QA flash after a self-signed attempt can be silently ignored by
+    the firmware.  Surface it instead of pretending the cleanup worked."""
+    try:
+        with open(SELFSIGN_CERT_PATH, "rb") as f:
+            attrs = struct.unpack("<I", f.read(4))[0]
+        return bool(attrs & 0x10) or bool(attrs & 0x20)
+    except Exception:
+        return False
 
 
 def _log_boot_issues(j, where):
@@ -1485,6 +1506,9 @@ def job_revert16(j):
         "p=/sys/firmware/efi/efivars/$v-382af2bb-ffff-abcd-aaee-cce099338877; "
         "if [ -e $p ]; then chattr -i $p 2>/dev/null || true; "
         "rm -f $p 2>/dev/null || true; fi; done; "
+        "if [ -e /sys/firmware/efi/efivars/SecureFlashCertData-382af2bb-ffff-abcd-aaee-cce099338877 ]; "
+        "then echo 'WARNING: an authenticated SecureFlashCertData survived cleanup - "
+        "a QA flash may be ignored by the firmware (see README Known issues).'; fi; "
     ) + _boot_clean_shell() + (
         "%s %s -all || echo 'note: h2offt exited non-zero - staging usually still OK'"
         % (shlex.quote(H2OFFT), shlex.quote(stock))
@@ -2369,6 +2393,17 @@ def build_gui():
                                  "border:1px solid #4a2327;border-radius:10px;padding:10px" % DANGER)
                 lay.addWidget(nb)
 
+            if _aw_cert_note():
+                aw = QLabel(
+                    "An authenticated SecureFlashCertData variable is present (left over "
+                    "from a self-signed flash). Linux cannot delete it, and the firmware "
+                    "keeps verifying against it - if this QA flash appears to do nothing, "
+                    "redo the flash through Flash 32 GB (self-signed).")
+                aw.setWordWrap(True)
+                aw.setStyleSheet("color:%s;font-size:12px;background:#231b10;"
+                                 "border:1px solid #3a2d18;border-radius:8px;padding:8px" % WARN)
+                lay.addWidget(aw)
+
             qa_mark = "  This image carries Insyde's QA signature - no NVRAM injection needed." if st.get("last_patched") and is_qa_signed(st.get("last_patched")) else ""
             if qa_mark:
                 ql = QLabel(qa_mark.strip())
@@ -2720,7 +2755,7 @@ def build_gui():
                 self.step_buttons.append(b); sl.addWidget(b); return b
 
             navlabel("OTHER FLASH ROUTES")
-            # route2: Download (LCD) / experimental self-sign (OLED); update_cta()
+            # route2: Download (LCD) / self-sign (OLED); update_cta()
             # sets its label + danger style per model, on_route2() dispatches.
             self.route2_title = QLabel(""); self.route2_title.hide()
             self.route2_sub = QLabel(""); self.route2_sub.hide()
@@ -2919,9 +2954,9 @@ def build_gui():
             self.start_job("unblock" if (self.st or {}).get("blocked") else "block")
 
         def on_route2(self):
-            """Second route card. LCD: open the downloader. OLED: the experimental
-            self-signed flash (the OLED hero defaults to Download for safety, so
-            this is where OLED self-signed lives, behind its warning dialog)."""
+            """Second route card. LCD: open the downloader. OLED: the self-signed
+            flash (the OLED hero defaults to Download for safety, so this is
+            where OLED self-signed lives)."""
             if self.busy:
                 self._log("Busy - one job at a time.", "warn"); return
             if (self.st or {}).get("model") == "oled":
@@ -3083,8 +3118,8 @@ def build_gui():
                 self.cta.setText("Get a 32GB BIOS")
                 self.lead_label.setText("download a signed image, then flash")
 
-            # Second route card: Download on LCD/unknown; experimental self-sign
-            # on OLED (keeps OLED self-signed reachable without being the default).
+            # Second route card: Download on LCD/unknown; self-sign on OLED
+            # (keeps OLED self-signed reachable without being the default).
             if hasattr(self, "route2_btn"):
                 if (self.st or {}).get("model") == "oled":
                     self.route2_btn.setText("Self-sign flash")

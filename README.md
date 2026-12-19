@@ -22,8 +22,9 @@ certificate the firmware trusts.
 installed stock BIOS and self-sign it** with its own certificate, then get the
 firmware to accept it through a one-time UEFI helper. You no longer have to wait
 for someone to publish a signed image for your exact BIOS release — the app makes
-one from the BIOS already on your Deck. (Self-signed flashing is proven on the
-Steam Deck **LCD**; on OLED, use the download path below.)
+one from the BIOS already on your Deck. (Self-signed flashing is proven on both
+the Steam Deck **LCD** (F7A0133) and **OLED** (F7G0114); on OLED the one-click
+hero button still defaults to the download path, with self-signed one tap away.)
 
 If you'd rather use a ready-made image, the app also **downloads QA-signed 32 GB
 images** from a catalogue of community maintainers, verifies them, and flashes
@@ -153,6 +154,23 @@ what it can:
 
 None of this removes the risk. Keep the backup off the device. A CH341A SPI
 programmer and the backup image are the recovery path if a flash goes wrong.
+
+## Known issues
+
+- **A QA-signed flash or 16 GB revert can fail right after a self-signed flash.**
+  The self-signed path leaves an *authenticated* `SecureFlashCertData` EFI
+  variable in place, and Linux can't delete that kind of variable (`chattr -i` +
+  `rm -f` return success but it stays), so the firmware keeps verifying against
+  the leftover self-signed certificate and rejects the QA image — the old BIOS
+  stays intact, but the flash appears to do nothing. Seen on OLED. Workaround
+  until it's handled in-app: redo the flash through the **self-signed** path, or
+  overwrite the leftover certificate with the QA image's own certificate before
+  the QA flash. This does not risk the device — a rejected image is simply not
+  applied.
+- **OLED self-signed has been proven on real hardware, but not yet clicked
+  through end-to-end *in the app*** — the OLED proof used the same commands the
+  app's jobs run, staged over SSH. That's why the OLED hero button still defaults
+  to the download path for now.
 
 ## Building
 

@@ -1,6 +1,23 @@
 # Changelog
 
+## 3.8.12
+
+- **The leftover AW certificate is now surfaced instead of silently ignored.** A
+  self-signed flash leaves an *authenticated* `SecureFlashCertData` EFI variable
+  in place, and Linux cannot delete that kind of variable (`chattr -i` + `rm -f`
+  return success but it stays). The firmware then keeps verifying against the
+  leftover self-signed certificate, so a QA-signed flash or 16 GB revert done
+  right after a self-signed flash can be silently ignored. The app now detects
+  it before a QA flash / revert, says so in the Activity log and the confirm
+  dialog, and prints a warning if the variable survives cleanup. Workaround
+  unchanged: redo the flash through **Flash 32 GB** (self-signed).
+- README: Known issues section (leftover AW cert; OLED self-signed proven on
+  hardware but not yet clicked through end-to-end in the app); the intro now
+  says self-signed is proven on both LCD (F7A0133) and OLED (F7G0114).
+- Stale code comments calling the OLED self-signed route "experimental" cleaned up.
+
 ## 3.8.11
+
 
 - **Fix: self-signed flash on the Steam Deck OLED.** The OLED BIOS layout keeps a
   16-byte zero gap between the `_IFLASH_BIOSCR2` certificate and the PE
