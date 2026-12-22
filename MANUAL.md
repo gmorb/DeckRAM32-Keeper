@@ -2,21 +2,47 @@
 
 ## Overview
 
-DeckRAM32 Keeper is a desktop utility for the **Steam Deck LCD** with the
-**32 GB RAM hardware modification** fitted. Swapping the memory chips is only
-half the job: the Deck's BIOS carries a memory configuration table (APCB) that
-describes the stock 16 GB modules, and every SteamOS BIOS update rewrites that
-table — so the Deck boots back at 16 GB until the configuration is restored.
+You swapped the memory chips and your Steam Deck now has **32 GB of RAM** — but
+it keeps booting at 16 GB. That's because the BIOS carries a memory
+configuration table (APCB) that still describes the stock modules, and every
+SteamOS BIOS update rewrites it. Until that table is fixed, the extra memory sits
+there unused.
 
-This app restores it the safe way. It does not reimplement firmware flashing; it
-drives `h2offt`, the flash tool SteamOS already ships, and only ever applies a
-**genuine, signed** 32 GB BIOS image that the Deck's firmware verifies for
-itself. Around that it adds the parts a careful person would do by hand: a
-verified backup, a catalogue of known-good images, pre-flight safety checks, and
-a typed confirmation before anything is written.
+**DeckRAM32 Keeper fixes it in one click — by re-flashing the BIOS that is
+already on your Deck.** You don't go hunting for a pre-built image for your exact
+BIOS version, you don't open the Deck, and you don't touch a hardware programmer.
+Press **Flash 32 GB**, type `FLASH`, and the app patches your own firmware to
+32 GB, signs it so the Deck's firmware will accept it, and flashes it — with a
+verified backup, pre-flight checks, and a live verification afterwards.
 
 > **This tool writes firmware. A mistake can brick the device.** Read
-> *Before you begin* and keep a backup off the Deck before you flash anything.
+> *Before you begin* and keep a backup **off** the Deck before you flash anything.
+
+---
+
+## What makes this different
+
+Restoring a 32 GB BIOS used to mean one of two awkward things: finding someone
+else's pre-signed 32 GB image built for your *exact* BIOS version, or cracking
+the Deck open and flashing the chip by hand with a CH341A clip. Both are fragile
+— the first leaves you stuck whenever SteamOS ships a BIOS your image doesn't
+match; the second risks the board every time.
+
+**DeckRAM32 Keeper's headline feature is self-signed flashing.** It starts from
+the BIOS *you are already running*, patches the memory table to 32 GB, re-signs
+the image with a bundled key, and uses a small two-stage UEFI helper to tell the
+firmware to trust that signature for one flash. Because it starts from your
+installed BIOS, it works on whatever BIOS version SteamOS has given you — no
+catalogue lookup, no waiting for someone to publish a match, no download at all.
+
+**Proven on real hardware — LCD and OLED.** The self-signed path has been run
+end to end on a physical **Steam Deck LCD** (BIOS F7A0133) and a physical **Steam
+Deck OLED** (BIOS F7G0114), each reaching the full **30,902 MB** of usable
+memory, driven entirely from the app. OLED is a first-class, supported target:
+the **Flash 32 GB** button is the main action on **both** models.
+
+Downloading a ready-made signed image is still available as a second route — but
+it's the alternative now, not the main event.
 
 ---
 
@@ -24,150 +50,184 @@ a typed confirmation before anything is written.
 
 **Which Steam Decks this covers**
 
-Both the **Steam Deck LCD** and the **Steam Deck OLED** are supported. They use
-different hardware, memory layouts and BIOS families, and an image for one model
-is not usable on the other. The app reads the BIOS family from the installed
-BIOS, filters the download list to your model, and refuses to flash the wrong one.
+Both the **Steam Deck LCD** and the **Steam Deck OLED** are fully supported, and
+self-signed flashing is proven on both. The two models use different hardware,
+memory layouts and BIOS families, so an image for one is never valid on the
+other. The app reads your BIOS family, works only with your own installed BIOS
+for the self-signed flash, filters any download list to your model, and refuses
+to flash an image built for the wrong one.
 
-| Model | Board / BIOS | Supported? |
-|---|---|---|
-| Steam Deck LCD — 64 GB (eMMC) | Jupiter · F7A | **Yes** |
-| Steam Deck LCD — 256 GB (NVMe) | Jupiter · F7A | **Yes** |
-| Steam Deck LCD — 512 GB (NVMe) | Jupiter · F7A | **Yes** |
-| Steam Deck OLED — 512 GB / 1 TB | Galileo · F7G | **Yes** (F7G0114 32GB image) |
+| Model | Board · BIOS | Self-signed Flash | Proven on hardware |
+|---|---|---|---|
+| Steam Deck LCD (64 GB eMMC / 256 GB / 512 GB NVMe) | Jupiter · F7A | **Yes** | **Yes** (F7A0133) |
+| Steam Deck OLED (512 GB / 1 TB) | Galileo · F7G | **Yes** | **Yes** (F7G0114) |
 
 **You also need**
 
 - 32 GB of RAM physically installed in a supported Deck.
-- **SteamOS** (the app uses its built-in `h2offt`).
+- **SteamOS** — the app drives the `h2offt` flasher that SteamOS already ships.
 - The Deck on **AC power** — flashing on battery is refused.
-- A few hundred MB free for the backup and the downloaded image.
+- A few hundred MB free for the backup (and for a downloaded image, if you use
+  that route).
 
 **The one rule**
 
-Make a backup, and copy it off the Deck, *before* your first flash. With a CH341A
-SPI programmer and a clip, that backup is what turns a bricked Deck back into a
-working one. Without it, a failed flash can mean a board swap. The app walks you
-through the backup, but keeping the copy somewhere safe is on you.
+Make a backup, and copy it **off** the Deck, *before* your first flash. With a
+CH341A SPI programmer and a clip, that backup is what turns a bricked Deck back
+into a working one. The app walks you through the backup; keeping the copy
+somewhere safe is on you.
 
 ---
 
 ## Installing and launching
 
-1. Copy `DeckRAM32_Keeper-<version>-x86_64.AppImage` onto the Deck.
-2. Make it executable — **no terminal required.** In Desktop Mode, right-click
-   the file in the file manager, choose **Properties → Permissions**, tick **Is
-   executable** (sometimes labelled "Allow executing file as program"), and click
-   **OK**. Then double-click the file to launch it.
+**Easiest — no "make executable" step.** Download the **`.tar.gz`** from the
+releases page and extract it (double-click it in Desktop Mode, or
+`tar -xzf DeckRAM32_Keeper-x86_64.tar.gz`). A tar archive preserves the Unix
+execute bit, so the extracted AppImage is ready to run — just double-click it.
 
-Prefer the terminal? `chmod` does the same thing, then run it:
+Downloaded the bare `.AppImage` instead? A file fetched over the web always
+arrives without the execute bit, so make it executable once:
 
-```sh
-chmod +x DeckRAM32_Keeper-3.5.0-x86_64.AppImage
-./DeckRAM32_Keeper-3.5.0-x86_64.AppImage
-```
+- *No terminal:* right-click the file → **Properties → Permissions**, tick **Is
+  executable** (sometimes "Allow executing file as program"), **OK**, then
+  double-click it.
+- *Terminal:* `chmod +x DeckRAM32_Keeper-x86_64.AppImage` then
+  `./DeckRAM32_Keeper-x86_64.AppImage`.
 
-If FUSE is unavailable, launch with `--appimage-extract-and-run`. To use the app
-from Game Mode, run the **Add to app menu + Steam** step once — it installs a
+If FUSE is unavailable, launch with `--appimage-extract-and-run`. To reach the
+app from Game Mode, run the **Add to app menu + Steam** step once — it installs a
 launcher and artwork so the app appears in your library.
 
 ---
 
 ## The main window
 
+The app opens as a desktop-style window: a fixed left sidebar for actions, and a
+status workspace on the right.
+
 | Element | What it tells you |
 |---|---|
-| **Big number** | Installed RAM. ~16 GB means the mod is inactive; ~31 GB (shown as `30xxx MB`) means it is active. |
-| **Hero button** | The primary action. Reads **Get a 32GB BIOS** when nothing is staged, and **Flash ready — review and apply** once an image is prepared. |
-| **Facts row** | BIOS auto-update block state, backup presence, and power state at a glance. |
-| **Manual steps** | Every individual operation, described below. |
-| **Activity** | A running log of exactly what the app does, including the commands it runs. |
+| **Status chip** (sidebar, top) | Installed RAM and a verdict pill. ~16 GB means the mod is inactive; ~31 GB (shown as `30,902 MB`) means it is active. |
+| **Flash 32 GB** (big blue button) | **The main action.** Patches and self-signs your own BIOS to 32 GB — no download. This is the one you want. |
+| **Other flash routes** | Download a BIOS image · Flash a BIOS file · Downgrade to 16 GB. |
+| **Safety & maintenance** | Back up BIOS · Run pre-flight check · Verify live BIOS · Install guardian · Block / unblock updates · Add to app menu. |
+| **Status pane** (right) | The memory readout, update/backup/power facts, and a running **Activity** log of exactly what the app does, commands included. |
 
-The intended path is top to bottom: **back up → get an image → flash → verify.**
 Nothing is ever written without you typing `FLASH` first.
 
 ---
 
-## Core workflow
+## The main event — Flash 32 GB (self-signed)
 
-### 1 · Back up the BIOS
+This is the one-click path, and it needs no download. It works the same on LCD
+and OLED.
 
-Press **Back up BIOS** and enter your password at the system prompt. The app runs
+**Do this first:** press **Back up BIOS** (see *Back up the BIOS* below) and copy
+the backup off the Deck. Then:
 
-```sh
-h2offt ~/BIOS_Backup/bios-backup-<BIOS>-<timestamp>.bin -O
-```
+1. Press the big blue **Flash 32 GB** button.
+2. Read the confirmation — model, backup, power — and type **`FLASH`**.
+3. The app patches the BIOS already on your Deck to 32 GB, re-signs it, arms the
+   one-time UEFI helper, and reboots.
+4. After that reboot, **reopen the app and press Finish 32 GB flash.** The Deck
+   reboots again and the firmware writes the image.
+5. When it comes back up, the status chip should read about **31 GB**. Run
+   **Verify live BIOS** to be certain.
 
-and writes a `.sha256` checksum beside the dump. **Copy the backup off the Deck
-now.** This is your only recovery image if a flash goes wrong.
+> **Two reboots are normal.** The self-signed flash is a two-stage process: the
+> first reboot lets a small UEFI helper tell the firmware to trust your signed
+> image; the second applies it. Don't interrupt either one or cut the power.
 
-### 2 · Get a 32 GB image
+> **First boot after flashing can sit on the logo for a minute or two** while the
+> Deck retrains memory. That is expected. If it never returns, hold **Power** for
+> ~15 seconds to force off, then power on — the Deck falls back to the previous
+> firmware and nothing is lost.
 
-Press **Get a 32GB BIOS** (or **Download 32GB BIOS**). A dialog lists known
-signed 32 GB images by maintainer.
+**Why this is safe.** The firmware still verifies a signature before it writes;
+the helper simply enrols the app's key for a single operation. The app also keeps
+your boot order intact, so the Deck boots straight back into SteamOS rather than
+into a firmware menu, and it tears down the one-time trust after the flash.
 
-1. Choose a maintainer, or leave it on **All maintainers**.
-2. Pick an image. Each entry shows its BIOS version and screen type. A
-   `[cached]` tag means the file is already downloaded and its checksum matched;
-   `[unverified]` means it was discovered by scraping and has no known checksum.
-3. Press **Download & use**. The app downloads, verifies the checksum, extracts
-   the archive if needed, inspects the image, and stages it.
+---
 
-Already have a signed `.fd`? Use **Flash a provided .fd** instead. Either way,
-the app accepts **only images carrying the Insyde QA signature** — the firmware
-checks that signature itself at flash time, which is what makes the operation
-safe.
+## Second route — Download a BIOS image
 
-> **Match the screen.** Images labelled **DeckHD** or **DeckSight** are built for
-> those replacement screens. On a stock panel, pick a `stock` entry.
+Prefer a ready-made, QA-signed image, or want one that also unlocks extra
+firmware menus? Use the downloader.
 
-### 3 · Flash
+1. In the sidebar, under **Other flash routes**, press **Download a BIOS image**.
+2. Use the size filter — **32 GB (mod)** or **16 GB (stock)** — and pick a
+   maintainer, or leave it on **All**.
+3. Choose an image. Each entry shows its BIOS version and screen type; some 32 GB
+   images also **unlock CBS/PBS** advanced firmware menus. A `[cached]` tag means
+   it's already downloaded and checksum-matched.
+4. Press **Download**. The app downloads, verifies the checksum, extracts if
+   needed, inspects the image, and stages it. Then press the hero button to review
+   and flash it (type `FLASH`).
 
-With an image staged, press the hero button to open the confirmation dialog.
+The downloader only offers images the firmware can verify itself — genuine
+Insyde **QA-signed** images, plus genuine stock images for reverting. Match the
+screen: images labelled **DeckHD** / **DeckSight** are for those replacement
+panels; on a stock screen pick a `stock` entry.
 
-1. Review the checklist — model, backup, power.
-2. Type **`FLASH`** in the box.
-3. Press **Flash now**.
+> **CBS/PBS unlock is a property of the downloaded image**, not something the
+> self-signed Flash does. If you want those menus, pick a download image that
+> advertises the unlock.
 
-The app clears any stale SecureFlash state, runs `h2offt <image>.fd -all`, and
-the Deck reboots. The firmware verifies the signature and shows a progress bar as
-it writes.
+---
 
-> **Do not interrupt a flash or cut the power.** Let it finish and reboot on its
-> own.
+## Flash a BIOS file
 
-### 4 · Verify
+Already have a signed `.fd` on the Deck? Under **Other flash routes**, press
+**Flash a BIOS file**, pick it, and flash. The app accepts an image the firmware
+can verify — a genuine QA-signed image, or a genuine stock image. If you pick a
+16 GB stock file it will tell you so and point you at **Downgrade to 16 GB**.
 
-The first boot after a flash retrains memory and can sit on the boot logo for a
-minute or two — this is normal. Once it is up, reopen the app: the big number
-should read about 31 GB. For certainty, run **Verify live BIOS** (below).
+---
+
+## Going back to stock 16 GB
+
+Want to undo the mod — to sell the Deck, to troubleshoot, or to take a clean
+SteamOS BIOS update? Under **Other flash routes**, press **Downgrade to 16 GB**.
+It flashes your Deck's installed genuine stock BIOS back (firmware-verified),
+behind the same backup and pre-flight gates and the same typed `FLASH`
+confirmation as any other flash. You can also download a stock 16 GB image from
+the downloader for the same purpose.
 
 ---
 
 ## Tools in detail
+
+### Back up the BIOS
+
+Press **Back up BIOS** and enter your password at the system prompt. The app runs
+`h2offt ~/BIOS_Backup/bios-backup-<BIOS>-<timestamp>.bin -O` and writes a
+`.sha256` checksum beside the dump. **Copy the backup off the Deck now** — it is
+your only recovery image if a flash goes wrong.
 
 ### Verify live BIOS
 
 Dumps the *running* SPI flash and reads the APCB memory table straight out of it
 — the definitive answer to "did the flash actually take?" It reports the SPD
 slots present in the live flash (the two bytes that mark a 32 GB-capable module
-are `B5/0A`), how many of those slots are patched, and whether the app's `32GB`
-version tag is present. If the live flash is still stock, the image never
-applied; if it is patched but RAM is 16 GB, memory training fell back.
+are `B5/0A`), how many are patched, and whether the app's `32GB` tag is present.
+If the live flash is still stock, the image never applied; if it is patched but
+RAM is 16 GB, memory training fell back.
 
 ### Pre-flight check
 
-Runs the same hard checks the flash uses — model, backup size, power, disk space
-— without flashing. A quick way to confirm you are ready.
+Runs the same hard checks the flash uses — model, backup, power, disk space —
+without flashing. A quick way to confirm you are ready.
 
 ### Block / Unblock updates
 
 **Block updates** masks the SteamOS BIOS-update service and writes
-`/foxnet/bios/INHIBIT`, so a later system update will not quietly overwrite your
+`/foxnet/bios/INHIBIT`, so a later system update won't quietly overwrite your
 32 GB BIOS. SteamOS itself keeps updating normally. **Unblock updates** reverses
-both changes.
+both. This is a single sidebar entry that runs whichever one applies.
 
-### Guardian
+### Install guardian
 
 Installs a lightweight user service that checks your RAM at login and notifies
 you if it has dropped to 16 GB. It only ever *alerts* — it never flashes anything
@@ -182,28 +242,41 @@ shortcut with artwork — so you can reach the app from Game Mode.
 
 ## When a SteamOS update resets you to 16 GB
 
-A system update can ship a new stock BIOS and wipe the 32 GB configuration. The
-app will show **Needs re-flash**.
-
-1. Press **Get a 32GB BIOS** and download an image for the new BIOS version if
-   one is available, or re-use a known-good older image — a downgrade is fine.
-2. Flash it exactly as in the core workflow.
-
-To avoid the surprise, run **Block updates** after a successful flash.
+A system update can ship a new stock BIOS and wipe the 32 GB configuration; the
+app will show **Needs re-flash**. Because the self-signed **Flash 32 GB** button
+starts from whatever BIOS you're now running, you don't need a matching download
+— just press it again and follow the two-stage flow. To avoid the surprise, run
+**Block updates** after a successful flash.
 
 ---
 
 ## Safety and recovery
 
 - A flash writes firmware; interrupting it can brick the Deck. Keep it on AC
-  power and let it complete.
-- Keep your backup **off** the device. If the Deck will not boot after a flash, a
+  power and let both reboots complete.
+- Keep your backup **off** the device. If the Deck won't boot after a flash, a
   CH341A programmer plus that backup is the recovery path.
 - Never flash an image built for a replacement screen onto a stock panel, or vice
   versa.
 - The app refuses to flash without a verified backup, on battery, with an image
-  for the other model, or with an image that is not QA-signed. These refusals are
-  deliberate.
+  for the other model, or with an image the firmware can't verify. These refusals
+  are deliberate.
+
+---
+
+## Known issue — a download flash right after a self-signed flash
+
+The self-signed flash enrols a trust certificate in firmware as an *authenticated*
+EFI variable, which Linux cannot simply delete. On a clean, successful flash the
+firmware consumes it automatically. But if a self-signed attempt is interrupted,
+that certificate can linger — and a later **Download / QA-signed** flash may then
+be rejected (the firmware verifies the new image against the stale certificate),
+so the flash appears to do nothing. The old BIOS stays intact; it is not a brick.
+
+The app **detects this and warns you** (in the Activity log and the Flash confirm
+dialog) rather than failing silently. The simplest fix is to redo the flash
+through **Flash 32 GB** (self-signed), which re-enrols a fresh certificate and
+clears cleanly on success.
 
 ---
 
@@ -211,8 +284,8 @@ To avoid the surprise, run **Block updates** after a successful flash.
 
 | Path | Purpose |
 |---|---|
-| `~/DeckRAM32/` | Working directory: staged image, last-flash record |
-| `~/DeckRAM32/cache/` | Downloaded images and the image catalogue (`catalog.json`) |
+| `~/DeckRAM32/` | Working directory: patched/staged image, last-flash record, UEFI helper |
+| `~/DeckRAM32/cache/` | Downloaded images and the catalogue (`catalog.json`) |
 | `~/DeckRAM32/last_flash.json` | Details of the most recent flash attempt |
 | `~/DeckRAM32/live_dump.bin` | Latest live-flash dump from *Verify live BIOS* |
 | `~/BIOS_Backup/` | BIOS backups and their `.sha256` sidecars |
@@ -222,27 +295,51 @@ To avoid the surprise, run **Block updates** after a successful flash.
 
 ## Troubleshooting
 
+**The flash ran but RAM is still 16 GB.**
+Run **Verify live BIOS**. If the live flash is stock, the image did not apply; if
+it is patched, memory training fell back. Re-run **Flash 32 GB**.
+
+**A downloaded (QA-signed) image won't flash after I used self-sign.**
+See *Known issue* above — a leftover trust certificate. Re-flash via **Flash
+32 GB** (self-signed) to clear it.
+
+**The Deck sits at the boot logo after a flash.**
+Give it a few minutes — that is memory training. If it doesn't return, hold
+**Power** ~15 seconds to force off, then power on; the Deck boots the previous
+firmware and nothing is lost.
+
 **The password prompt never appears in Game Mode.**
 Use Desktop Mode, or let the app start the KDE polkit agent (it attempts this
 automatically).
 
-**"This image is NOT QA-signed."**
-The file is a self-signed build. Use the **Self-signed 32GB flash** step to
-patch, sign and flash the installed stock BIOS with the bundled key, or
-download a QA-signed image instead.
+---
 
-**The flash ran but RAM is still 16 GB.**
-Run **Verify live BIOS**. If the live flash is stock, the image did not apply; if
-it is patched, memory training fell back to 16 GB. Either way, flash a known-good
-QA-signed image again.
+## How self-signing works (under the hood)
 
-**The Deck sits at the boot logo after a flash.**
-Give it a few minutes first — that is memory training. If it does not return,
-hold **Power** for about 15 seconds to force off, then power on. In that case the
-Deck boots the previous firmware and nothing is lost.
+For the curious — you don't need any of this to use the app.
+
+1. **Patch.** The app reads the BIOS already on your Deck and rewrites the APCB
+   memory table so all the module slots describe 32 GB-capable memory
+   (`B5/0A`), recomputing the table checksum.
+2. **Sign.** It re-signs both layers the firmware checks — the inner
+   `_IFLASH_BIOSCR2` certificate and the outer PE Authenticode signature — with a
+   bundled key, preserving the exact layout the firmware expects (including a
+   small gap the OLED layout keeps between the two certificates; getting this
+   right is what made OLED work).
+3. **Arm.** A one-time UEFI helper is scheduled for the next boot. On that boot it
+   writes the app's certificate into firmware as a trusted SecureFlash key, puts
+   the firmware into setup mode for a single operation, deletes its own boot entry
+   and resets — so the Deck comes straight back into SteamOS, not a firmware menu.
+4. **Flash & finish.** Back in SteamOS you press **Finish 32 GB flash**; the app
+   stages the signed image with `h2offt` and the Deck reboots once more to apply
+   it. The firmware verifies the signature against the key the helper enrolled,
+   writes the image, and your boot order is restored.
+
+The result is a genuinely signed, firmware-verified 32 GB BIOS built from your
+own installed firmware — proven on real LCD and OLED hardware.
 
 ---
 
-*DeckRAM32 Keeper orchestrates `h2offt` (SteamOS) and the vendored SD-APCB-Tool.
-It flashes only genuine Insyde QA-signed images. Use at your own risk — keep a
-CH341A programmer and your backup within reach.*
+*DeckRAM32 Keeper orchestrates `h2offt` (SteamOS), a bundled UEFI helper, and the
+vendored SD-APCB-Tool. Use at your own risk — keep a CH341A programmer and your
+backup within reach.*
