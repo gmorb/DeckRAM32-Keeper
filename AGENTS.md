@@ -35,9 +35,8 @@ looks for). The trust signal is the checksum only — never filename, size, or
 self-signing — and only catalogue entries that carry a real digest can match.
 Self-signed images Keeper produces are still refused by this path.
 
-**Self-signed images** (`job_selfsign`, restored in 3.7.0; **LCD proven only** —
-the OLED self-signed path uses the same code but has never been run on a real
-OLED Deck, so it is NOT the OLED default; see "OLED support" below): patch the installed
+**Self-signed images** (`job_selfsign`, restored in 3.7.0; proven on LCD
+and OLED; see "OLED support" below): patch the installed
 stock BIOS for 32 GB, re-sign **both** signature layers (`sign_dual()` in
 `secureflash_resign.py`: `_IFLASH_BIOSCR2` + PE Authenticode) with the bundled
 identity, then arm the UEFI helper. The helper (`sfapp.efi`) flips
@@ -65,10 +64,8 @@ ships none at 32 GB. Because the LCD `CAPABLE_MODULE_PREFIXES` don't match OLED
 memory, `image_info()` and `job_verify_live()` detect a patched OLED by the
 all-entries-at-32GB signal instead; keep that model split if you touch either.
 
-Caveats: the QA-signed OLED download path is the same `h2offt` call and the
-image is verified QA-signed, but no OLED flash has been confirmed on real OLED
-hardware — the first real OLED flash is the true test (backup + CH341A on hand).
-Never add an OLED entry without a real URL and a verified checksum, and never
+Caveat: the QA-signed OLED *download* has not been confirmed on real OLED
+hardware (the self-signed route has). Never add an OLED entry without a real URL and a verified checksum, and never
 relabel an LCD image as OLED or vice versa.
 
 **OLED self-signed is hardware-proven and, as of 3.8.13, the OLED default.** 3.8.0
@@ -96,8 +93,15 @@ Two ways to undo the mod, both firmware-verified:
 These exist because the downside is a bricked device. Keep them all:
 
 - A **verified backup** (size floor + sha256) must exist before a flash.
-- **Pre-flight hard-blocks**: known model (LCD or OLED; unknown → warn), backup
-  present, `h2offt` present, AC power / battery, free disk space.
+- **32 GB chips** (`hw32_gate`): a 32 GB flash needs either proof this board has
+  run 32 GB (`hw32_proof.json`, written when >= 20 GB is seen and tied to the
+  Wi-Fi address, not the SSD) or the user's answer in `HardwareDialog`. The
+  patched SPD entries are the *factory* 16 GB parts, so a 32 GB BIOS is wrong for
+  an unmodded Deck and can stop it booting. Software can't tell the two apart on a
+  stock BIOS. Never default the answer to yes or infer it from anything else.
+- **Never guess SPD entries.** If detection fails, refuse.
+- **Pre-flight hard-blocks**: known model (LCD or OLED; unknown → block), usable
+  backup (checksum matches, not the other model), `h2offt` present, AC power / battery, free disk space.
 - **Model match**: `job_flash` refuses an image whose BIOS family (`F7A`=LCD,
   `F7G`=OLED) differs from the device. Never bypass this.
 - **Typed `FLASH`** confirmation in the UI before flashing.

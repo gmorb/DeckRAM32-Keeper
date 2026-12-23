@@ -11,6 +11,18 @@ a BIOS update replaces that table and the Deck comes back up with 16 GB. This
 app puts a 32 GB-capable, properly signed BIOS back on the device without a
 trip to the terminal.
 
+> ### Only for Decks with 32 GB chips soldered in
+>
+> This app does **not** add memory. **Never flash a 32 GB BIOS on a Deck that
+> still has its original 16 GB chips.** The BIOS would set the memory up for chips
+> that aren't there, and the Deck may not start again: no picture, no USB, no
+> SteamOS. Getting it back can mean opening the Deck and rewriting the BIOS chip
+> with a CH341A programmer and your backup.
+>
+> The app can't tell for you: on a stock BIOS, a modded Deck and an original one
+> both report 16 GB. Until it has seen your Deck running 32 GB, it asks you to
+> confirm the chips were replaced. If you aren't sure, don't flash.
+
 ## Why the app exists
 
 SteamOS updates ship a stock BIOS image (`/usr/share/jupiter_bios/F7A0133_sign.fd`
@@ -144,6 +156,7 @@ what it can:
 - refuses an image built for the other model family (F7A vs F7G)
 - requires AC power and frees space before dumping the backup
 - requires typing `FLASH` rather than a single click
+- asks you to confirm 32 GB chips are fitted, unless it has seen this Deck run 32 GB
 - shows what the image is before you commit to it
 
 None of this removes the risk. Keep the backup off the device. A CH341A SPI

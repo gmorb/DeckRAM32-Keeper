@@ -1,5 +1,35 @@
 # Changelog
 
+## 3.8.14
+
+Safety release. Tested on genuine Valve LCD and OLED BIOS files and in the UI,
+**not yet on a real Deck**: do one full Flash 32 GB run before publishing.
+
+- **New: protection for Decks with original 16 GB chips.** A 32 GB BIOS describes
+  memory such a Deck doesn't have and can stop it booting. The app now asks whether
+  32 GB chips are fitted unless it has seen this board run 32 GB, and the flash
+  jobs refuse without that. The main screen no longer tells every 16 GB Deck that
+  it "needs re-flash".
+- **Unknown Steam Deck model or unknown image model now blocks a flash.**
+- **Backups are re-checked before flashing**: checksum, and not from the other model.
+- **Finish 32 GB flash** now re-runs the pre-flight checks, verifies the prepared
+  image is unchanged, and reboots only if the image is really staged. It can no
+  longer run before the reboot, or start a new flash without the typed FLASH.
+- Cancelling the password no longer loses the prepared flash or leaves a false
+  "last flash" record.
+- The app no longer guesses which memory entries to patch, and checks its own
+  patched image before arming.
+- h2offt errors other than the known 0/194 are no longer reported as success.
+- Flash 32 GB refuses on Decks running a DeckHD / DeckSight screen BIOS, because it
+  would remove the screen support.
+- Image warnings (other screen, older BIOS, no checksum) are back in the flash
+  dialog; the 3.8.10 redesign had dropped them.
+- Confirmation dialogs no longer cut off their warning text on the Deck's screen.
+- The window can't be closed while a job is running.
+- Block / Unblock updates report failure honestly; Unblock removes only its own file.
+- Manual: removed the wrong claim that a failed flash "falls back to the previous
+  firmware and nothing is lost", and added a recovery section.
+
 ## 3.8.13
 
 - **OLED hero button now leads with self-signed Flash 32 GB, matching LCD.** The

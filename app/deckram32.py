@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.13"
+APP_VERSION  = "3.8.14"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -81,18 +81,16 @@ MAX_BIOS_BYTES = 48 * 1024 * 1024          # sanity ceiling
 NEED_FREE_MB   = 64                        # headroom for a backup dump
 MIN_BATTERY    = 25                        # % required when not on AC power
 
-# SPD slots to patch for the 32GB mod: the installed 2R / 32GB-capable modules
-# (Micron MT62F1G32D4DR + Samsung K3LK7K70BM), which are display entries 5-8 =
-# 0-based 4,5,6,7. Patching ONLY these matches the known-good image. Patching all
-# 9 (the tool's default) also flips the stock 16GB module slots to report 32GB,
-# which makes memory training FAIL on this hardware (hang -> fall back to 16GB).
-MOD_ENTRIES    = (4, 5, 6, 7)   # fallback only; see detect_32gb_entries()
-
-# Module part numbers that ship as the 32GB-capable parts on the LCD 32GB mod.
-# The patch tool is told to patch the SPD entries for THESE modules, matched by
-# name out of whatever stock BIOS is installed - not by fixed indices, because
-# entry order/content can change between BIOS releases (F7A0131 vs F7A0133).
+# SPD entries the LCD patch sets to B5/0A, matched by module name because entry
+# order can change between BIOS releases. These names are the FACTORY 16GB parts
+# (the entry the board selects does not change when bigger chips are soldered
+# on), so the patched table is WRONG for a Deck that still has its original
+# chips. Checked against Valve's F7A0131/F7A0133: entry 5 (Micron) already ships
+# as B5/0A, entries 6-8 (Samsung) ship as 95/02 and are changed.
 CAPABLE_MODULE_PREFIXES = ("MT62F1G32D4DR", "K3LK7K70BM")
+
+# The OLED image sets every entry. Refuse to patch a BIOS with another count.
+OLED_SPD_ENTRIES = 9
 
 # Marker appended to the BIOS version string (e.g. "F7A0133 32GB"). It shows
 # up in dmidecode / /sys/class/dmi/id/bios_version, so we can tell whether the
@@ -100,6 +98,7 @@ CAPABLE_MODULE_PREFIXES = ("MT62F1G32D4DR", "K3LK7K70BM")
 VERSION_TAG   = "32GB"
 QA_CERT_MARK  = b"QA Certificate"          # Insyde's genuine Authenticode signer
 FLASH_MARKER  = os.path.join(WORK_DIR, "last_flash.json")
+HW_PROOF_FILE = os.path.join(WORK_DIR, "hw32_proof.json")   # "this board has run 32GB"
 
 # --- 32GB image catalogue / downloader -------------------------------------
 CACHE_DIR     = os.path.join(WORK_DIR, "cache")        # downloaded images + catalogue
@@ -327,6 +326,82 @@ def detect_total_ram_gb():
 
 def ram_looks_modded(total_gb):
     return total_gb is not None and total_gb >= 20.0
+
+
+def board_id():
+    """Stable id of THIS mainboard/radio (hashed permanent Wi-Fi address), or
+    None. Not /etc/machine-id: that travels with the SSD to another Deck."""
+    try:
+        base = "/sys/class/ieee80211"
+        for phy in sorted(os.listdir(base)):
+            with open(os.path.join(base, phy, "macaddress")) as f:
+                mac = f.read().strip().lower()
+            if mac and mac != "00:00:00:00:00:00":
+                return hashlib.sha256(mac.encode()).hexdigest()[:16]
+    except Exception:
+        pass
+    return None
+
+
+def hw32_proven(total_gb):
+    """True when this board is known to have 32GB chips fitted.
+
+    With a stock BIOS a modded and a factory Deck both report 16GB, so software
+    cannot tell them apart. The one proof is having seen this board run with
+    more: record that when it happens, so it survives a SteamOS BIOS reset."""
+    bid = board_id()
+    try:
+        with open(HW_PROOF_FILE) as f:
+            known = json.load(f).get("board")
+    except Exception:
+        known = None
+    if ram_looks_modded(total_gb):
+        if bid and known != bid:
+            try:
+                os.makedirs(WORK_DIR, exist_ok=True)
+                with open(HW_PROOF_FILE, "w") as f:
+                    json.dump({"board": bid, "ram_gb": total_gb,
+                               "at": datetime.datetime.now().isoformat(timespec="seconds")}, f)
+            except Exception:
+                pass
+        return True
+    return bool(bid and known == bid)
+
+
+def image_needs_32gb(path):
+    """True unless this image certainly keeps the stock 16GB memory table: a
+    checksummed stock image, or no 32GB entry beyond the one Valve ships."""
+    if (trusted_catalog_entry(path) or {}).get("ram") == "16GB":
+        return False
+    n = (image_info(path) or {}).get("spd_32gb")
+    return n is None or n > 1
+
+
+def hw32_gate(j, st):
+    """Refuse a 32GB flash unless the 32GB chips are proven or the user has just
+    confirmed them. Wrong memory settings can stop the Deck booting at all."""
+    if st.get("hw32") or getattr(j, "hw_ok", False):
+        return True
+    j.add("BLOCKED: this Deck has never been seen running 32 GB, and 32 GB chips "
+          "were not confirmed. A 32 GB BIOS on factory 16 GB chips can leave the "
+          "Deck unable to boot.", "bad")
+    return False
+
+
+def panel_screen():
+    """"deckhd"/"decksight" if the running BIOS drives a replacement screen,
+    "stock" for another built-in panel, None if it cannot be read."""
+    try:
+        for c in sorted(os.listdir("/sys/class/drm")):
+            if "eDP" not in c:
+                continue
+            with open(os.path.join("/sys/class/drm", c, "edid"), "rb") as f:
+                e = f.read(16)
+            if len(e) >= 10:
+                return SCREEN_MFR_IDS.get(e[8:10], "stock").lower()
+    except Exception:
+        pass
+    return None
 
 
 def detect_updates_blocked():
@@ -577,7 +652,7 @@ def image_info(path):
         return _IMAGE_INFO_CACHE[ck]
     info = {"path": path, "bios": None, "tag": None, "is_32gb": None,
             "qa_signed": None, "screen": "stock", "size": _safe_size(path),
-            "model": None}
+            "model": None, "spd_entries": None, "spd_32gb": None}
     try:
         with open(path, "rb") as f:
             head = f.read(2)
@@ -623,8 +698,10 @@ def image_info(path):
                 if b.content_type != "MEMG":
                     continue
                 ents = mod.parse_spd_entries(data, b.offset, b.data_size)
+                info["spd_entries"] = len(ents)
+                info["spd_32gb"] = sum(e.byte6 == 0xB5 and e.byte12 == 0x0A for e in ents)
                 if info.get("model") == "oled":
-                    # OLED ships NO SPD entry at 32GB; its 32GB image flips ALL of
+                    # On OLED the 32GB image flips ALL of
                     # them to 0xB5/0x0A. The LCD module-name prefixes don't apply
                     # to OLED memory, so use the all-entries signal instead.
                     info["is_32gb"] = bool(ents) and all(
@@ -734,6 +811,18 @@ def read_flash_marker():
 
 
 
+def _restore_marker(old):
+    """Put back the last-flash record after a flash that did not happen."""
+    try:
+        if old is None:
+            os.remove(FLASH_MARKER)
+        else:
+            with open(FLASH_MARKER, "w") as f:
+                json.dump(old, f)
+    except Exception:
+        pass
+
+
 def latest_backup():
     try:
         files = [os.path.join(BACKUP_DIR, f) for f in os.listdir(BACKUP_DIR)
@@ -814,6 +903,7 @@ def gather_status():
         "model":       model,
         "ram_gb":      total,
         "ram_modded":  ram_looks_modded(total),
+        "hw32":        hw32_proven(total),
         "blocked":     blocked, "masked": masked, "inhibit": inhibit,
         "apcb_tool":   find_apcb_tool(),
         "backup":      backup,
@@ -857,6 +947,28 @@ def ensure_polkit_agent():
 #  Pre-flight safety evaluation (shared by the preflight action and job_flash)
 # ============================================================================
 
+def backup_problem(path, model):
+    """Why this file cannot serve as THIS Deck's recovery image, or None."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except Exception as e:
+        return "cannot be read (%s)" % e
+    side = path + ".sha256"
+    if os.path.isfile(side):
+        try:
+            want = open(side).read().split()[0].lower()
+        except Exception:
+            want = ""
+        if want != hashlib.sha256(data).hexdigest():
+            return "does not match its .sha256 file - it is damaged"
+    m = re.search(rb"\$BVDT\$[^F]{0,16}(F7[AG])\d{4}", data, re.S)
+    fam = bios_family(m.group(1).decode()) if m else None   # no version: not judged
+    if model and fam and fam != model:
+        return "is from a Steam Deck %s, not this %s" % (fam.upper(), model.upper())
+    return None
+
+
 def preflight_checks(st):
     """Return (checks, blockers). level: 'ok' | 'warn' | 'bad'.
     A 'bad' is a brick-risk blocker that refuses the flash."""
@@ -870,10 +982,15 @@ def preflight_checks(st):
     elif st["model"] == "oled":
         add("model", "Steam Deck OLED", "ok", st.get("bios") or "")
     else:
-        add("model", "Model unknown", "warn",
-            "Could not read the BIOS family. Proceed only if you are sure of the model.")
+        add("model", "Model unknown", "bad",
+            "Could not tell LCD from OLED. The wrong model's BIOS bricks the Deck.")
 
-    if st["backup"] and st["backup_size"] >= MIN_BIOS_BYTES:
+    problem = (backup_problem(st["backup"], st["model"])
+               if st["backup"] and st["backup_size"] >= MIN_BIOS_BYTES else None)
+    if problem:
+        add("backup", "Backup not usable", "bad", "%s %s. Make a new one with Back up BIOS."
+            % (os.path.basename(st["backup"]), problem))
+    elif st["backup"] and st["backup_size"] >= MIN_BIOS_BYTES:
         add("backup", "Backup present", "ok",
             "%s (%.1f MB)" % (os.path.basename(st["backup"]),
                               st["backup_size"] / 1048576))
@@ -1003,20 +1120,26 @@ def _write_backup_readme():
 def job_block(j):
     ensure_polkit_agent()
     j.add("Blocking BIOS auto-updates (password prompt will appear).")
-    script = ("systemctl mask %s; mkdir -p %s; touch %s; echo blocked"
+    # Masking is what must work; the INHIBIT file is extra (the root filesystem
+    # is read-only on SteamOS, so creating it may fail).
+    script = ("systemctl mask %s || exit 1; "
+              "{ mkdir -p %s && touch %s; } || echo 'note: INHIBIT file not created'; "
+              "echo blocked"
               % (shlex.quote(BIOS_SERVICE), shlex.quote(INHIBIT_DIR),
                  shlex.quote(INHIBIT_FILE)))
     rc = j.popen_stream("block", privileged(["bash", "-c", script]))
     j.add("BIOS auto-updates blocked." if rc == 0 else "Block failed.",
-          "warn" if rc == 0 else "bad")
+          "ok" if rc == 0 else "bad")
     return rc == 0
 
 
 def job_unblock(j):
     ensure_polkit_agent()
     j.add("Unblocking BIOS auto-updates.")
-    script = ("systemctl unmask %s; rm -rf /foxnet; echo unblocked"
-              % shlex.quote(BIOS_SERVICE))
+    script = ("systemctl unmask %s || exit 1; rm -f %s; "
+              "rmdir -p %s 2>/dev/null || true; echo unblocked"
+              % (shlex.quote(BIOS_SERVICE), shlex.quote(INHIBIT_FILE),
+                 shlex.quote(INHIBIT_DIR)))
     rc = j.popen_stream("unblock", privileged(["bash", "-c", script]))
     j.add("BIOS auto-updates allowed again." if rc == 0 else "Unblock failed.",
           "ok" if rc == 0 else "bad")
@@ -1045,18 +1168,14 @@ def job_flash(j, patched):
               % (_safe_size(patched) / 1048576), "bad"); return False
 
     # Only genuine Insyde QA-signed images can be flashed: h2offt stages them and
-    # the firmware verifies them against its built-in QA certificate. The old
-    # self-signed / CVE-2025-4275 path never applied on real hardware (the
-    # firmware deletes a plain-NV SecureFlashCertData before verification), so it
-    # has been removed. A self-signed image is refused here rather than staged.
+    # the firmware verifies them against its built-in QA certificate. Self-signed
+    # images need the two-stage path in job_selfsign and are refused here.
     qa_signed = is_qa_signed(patched)
     trusted = None if qa_signed else trusted_catalog_entry(patched)
     if not qa_signed and not trusted:
         j.add("This image is NOT QA-signed and does not match any known-good "
-              "catalogue image. Self-signed images cannot be flashed on current "
-              "Steam Deck firmware (there is no working path), so the flash is "
-              "refused. Use a QA-signed image - Download one, or pick a known-good "
-              ".fd.", "bad")
+              "catalogue image, so it is refused here. Use Flash 32 GB (which signs "
+              "and flashes your own BIOS), or Download a BIOS image.", "bad")
         return False
     if trusted and not qa_signed:
         j.add("Flashing genuine Valve stock (%s), verified by checksum against the "
@@ -1064,17 +1183,25 @@ def job_flash(j, patched):
               % (trusted.get("title") or trusted.get("bios") or "?",
                  trusted.get("ram") or ""), "warn")
     # The image must be for this model: an F7A (LCD) image on an OLED, or vice
-    # versa, is the wrong firmware family.
+    # versa, is the wrong firmware family. Not knowing is not good enough.
     info = image_info(patched) or {}
-    img_model = info.get("model") or bios_family(info.get("bios"))
+    known = trusted or trusted_catalog_entry(patched) or {}
+    img_model = info.get("model") or entry_model(known)
     dev_model = st.get("model")
-    if img_model and dev_model and img_model != dev_model:
+    if not img_model:
+        j.add("Could not tell which Steam Deck model this image is for. Refusing "
+              "to flash.", "bad")
+        return False
+    if img_model != dev_model:
         j.add("Model mismatch: this is a Steam Deck %s but the image is a %s "
               "BIOS (%s). Refusing to flash."
               % (dev_model.upper(), img_model.upper(), info.get("bios") or "?"), "bad")
         return False
-    j.add("This .fd carries Insyde's genuine QA signature - h2offt accepts it "
-          "directly and the firmware verifies it natively.", "acc")
+    if image_needs_32gb(patched) and not hw32_gate(j, st):
+        return False
+    if qa_signed:
+        j.add("This .fd carries Insyde's genuine QA signature - h2offt accepts it "
+              "directly and the firmware verifies it natively.", "acc")
 
     ensure_polkit_agent()
     j.add("FLASHING. Do NOT touch the power. The Deck reboots automatically on "
@@ -1109,9 +1236,8 @@ def job_flash(j, patched):
         "echo '== clearing leftover self-signed boot state =='; "
     ) + _boot_clean_shell() + (
         "echo '== staging firmware with h2offt =='; "
-        "%s %s -all || echo 'note: h2offt exited non-zero - staging usually still OK'; "
+        + _h2offt_shell(patched, "-all") +
         "echo '== done; reboot to apply =='"
-        % (shlex.quote(H2OFFT), shlex.quote(patched))
     )
     rc = j.popen_stream("flash", privileged(["bash", "-c", script]))
     if rc == 0:
@@ -1129,9 +1255,8 @@ def job_flash(j, patched):
         except Exception:
             pass
         j.add("Flash staged. Reboot to apply, then re-open to confirm 32GB.", "ok")
-        j.add("AFTER REBOOT: the BIOS version should read like '%s %s'. If it does "
-              "not, the flash did not take effect."
-              % (st.get("bios") or "F7A0133", VERSION_TAG), "acc")
+        j.add("After the reboot, check the RAM size, or run Verify live BIOS. (The "
+              "BIOS version text does not change for downloaded images.)", "acc")
     else:
         j.add("Flash reported an error. If the Deck still boots, your old BIOS is "
               "intact - do not reboot into a half-written state; re-run or recover "
@@ -1276,6 +1401,24 @@ def _aw_cert_note():
         return False
 
 
+def _h2offt_shell(image, flags):
+    """Shell snippet running h2offt. It returns 194 on success (seen on a real
+    Deck), so accept 0 and 194; any other code ends the script with that code
+    instead of being reported as a successful flash."""
+    return ("rc=0; %s %s %s || rc=$?; "
+            "if [ $rc -ne 0 ] && [ $rc -ne 194 ]; then "
+            "echo \"h2offt failed with code $rc\" >&2; exit $rc; fi; "
+            % (shlex.quote(H2OFFT), shlex.quote(image), flags))
+
+
+def armed_state():
+    """The self-sign state if it is armed AND its image still exists, else None."""
+    ss = read_selfsign_state() or {}
+    if ss.get("phase") == "armed" and os.path.isfile(ss.get("image") or ""):
+        return ss
+    return None
+
+
 def _log_boot_issues(j, where):
     """Report leftover boot state (if any) in the activity log.  The caller's
     root script then clears it (see _boot_clean_shell())."""
@@ -1296,13 +1439,31 @@ def _selfsign_stage(j, state):
     if not img or not os.path.isfile(img):
         j.add("The self-signed image is missing - re-run the self-signed flash.", "bad")
         clear_selfsign_state(); return False
+    # Check this first: variables left by an older attempt can already be there.
+    if state.get("boot_id") and state.get("boot_id") == _current_boot_id():
+        j.add("Not rebooted yet - the UEFI helper runs at boot and sets up "
+              "SecureFlash. Reboot the Deck first, then press Finish 32 GB flash.", "warn")
+        return False                # keep the armed state so it survives the reboot
+    # Things may have changed since the first stage (charger, image, SSD moved).
+    st = gather_status()
+    _, blockers = preflight_checks(st)
+    if blockers:
+        for b in blockers:
+            j.add("BLOCKED: %s - %s" % (b["label"], b["detail"]), "bad")
+        j.add("Not finished. Fix the items above, then press Finish 32 GB flash again.", "bad")
+        return False
+    if state.get("board") and board_id() and state["board"] != board_id():
+        j.add("This flash was prepared on a different Steam Deck. Starting over.", "bad")
+        clear_selfsign_state(); return False
+    j.hw_ok = getattr(j, "hw_ok", False) or bool(state.get("hw_ok"))
+    if not hw32_gate(j, st):
+        clear_selfsign_state(); return False
+    if ((image_info(img) or {}).get("model") != st["model"]
+            or (state.get("sha256") and state["sha256"] != sha256_file(img))):
+        j.add("The prepared image changed or is not for this Deck. Run Flash 32 GB "
+              "again.", "bad")
+        clear_selfsign_state(); return False
     if not (os.path.isfile(SELFSIGN_SETUP_PATH) and os.path.isfile(SELFSIGN_CERT_PATH)):
-        # Distinguish "you haven't rebooted yet" from "the helper ran and failed".
-        if state.get("boot_id") and state.get("boot_id") == _current_boot_id():
-            j.add("Not rebooted yet - the UEFI helper runs at boot and sets up "
-                  "SecureFlash. Reboot the Deck first, then click Finish self-signed "
-                  "flash again.", "warn")
-            return False            # keep the armed state so it survives the reboot
         j.add("The UEFI helper did not set up SecureFlash on the last boot - "
               "starting over. Run the self-signed flash again to re-arm.", "bad")
         clear_selfsign_state(); return False
@@ -1310,17 +1471,20 @@ def _selfsign_stage(j, state):
     j.add("Staging the self-signed image and rebooting to let the firmware apply it.", "acc")
     script = (
         "set -e; "
-        # h2offt returns a NON-ZERO exit code (194) even when it staged fine;
-        # with set -e that aborted the script right here (no entry delete, no
-        # reboot) -> "Staging reported an error". Keep going; staging is
-        # confirmed by SecureFlashInfo below.
-        "%s %s -all -N || echo 'note: h2offt exited non-zero - staging usually still OK'; "
+        # h2offt returns 194 even when it staged fine, so do not trust its code
+        # here: a good stage leaves an identical isflash.bin on the ESP (seen on
+        # the LCD and OLED runs). Without it, stop before touching anything else.
+        "%s %s -all -N || echo \"note: h2offt exit code $?\"; "
+        "ok=; for m in /efi /esp /boot/efi; do "
+        "cmp -s %s $m/EFI/Insyde/isflash.bin && ok=1; done; "
+        "[ -n \"$ok\" ] || { echo 'the image was not staged - not rebooting' >&2; exit 1; }; "
         "efibootmgr | awk -v L='%s' 'index($0,L){print substr($1,5,4)}' | "
         "while read n; do efibootmgr -b $n -B >/dev/null 2>&1 || true; done; "
         "efibootmgr -N >/dev/null 2>&1 || true; "
         "sync; systemctl reboot"
-        % (shlex.quote(H2OFFT), shlex.quote(img), SELFSIGN_BOOT_LABEL)
+        % (shlex.quote(H2OFFT), shlex.quote(img), shlex.quote(img), SELFSIGN_BOOT_LABEL)
     )
+    old_marker = read_flash_marker()
     try:
         with open(FLASH_MARKER, "w") as f:
             json.dump({"at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -1334,7 +1498,12 @@ def _selfsign_stage(j, state):
         j.add("Flash staged. The Deck is rebooting; the first boot re-trains RAM "
               "and may sit on the boot logo for a while.", "ok")
     else:
-        j.add("Staging reported an error - the old BIOS is still intact.", "bad")
+        # e.g. the password prompt was cancelled: keep the armed state, the
+        # helper's certificate is still in place and Finish can be retried.
+        write_selfsign_state(state)
+        _restore_marker(old_marker)
+        j.add("Not staged - the old BIOS is still in place. You can press Finish "
+              "32 GB flash again.", "bad")
     return rc == 0
 
 
@@ -1354,6 +1523,14 @@ def _selfsign_prepare_and_arm(j):
         j.add("Self-signed flash refused by pre-flight checks.", "bad"); return False
     if not (st.get("backup") or j.backup_ok):
         j.add("No valid BIOS backup found. Make a backup first.", "bad"); return False
+    if not hw32_gate(j, st):
+        return False
+    scr = panel_screen()
+    if scr in ("deckhd", "decksight"):
+        j.add("This Deck runs a %s screen BIOS. Flash 32 GB builds from Valve's stock "
+              "BIOS, which does not support that screen. Use Download a BIOS image and "
+              "pick the %s build." % (scr, scr), "bad")
+        return False
     _log_boot_issues(j, "arming")
     tool, stock = st.get("apcb_tool"), find_stock_bios(st.get("model"))
     if not tool or not stock:
@@ -1373,12 +1550,21 @@ def _selfsign_prepare_and_arm(j):
     if st.get("model") == "oled":
         # The OLED 32GB image patches ALL nine SPD slots (the LCD patch only
         # flips the 32GB-capable module slots). Pass every index explicitly.
-        entries = list(range(9))
+        n = (image_info(stock) or {}).get("spd_entries")
+        if n != OLED_SPD_ENTRIES:
+            j.add("This BIOS has %s memory entries, not the %d this patch was proven "
+                  "with. Refusing to guess." % (n, OLED_SPD_ENTRIES), "bad")
+            return False
+        entries = list(range(OLED_SPD_ENTRIES))
         for e in entries:
             cmd += ["--entry", str(e)]
         j.add("Patching %s for 32 GB (all nine SPD slots, OLED)." % stock)
     else:
-        entries = detect_32gb_entries(stock, tool) or MOD_ENTRIES
+        entries = detect_32gb_entries(stock, tool)
+        if not entries:
+            j.add("Could not find the known memory entries in this BIOS. Refusing to "
+                  "guess.", "bad")
+            return False
         for e in entries:
             cmd += ["--entry", str(e)]
         j.add("Patching %s for 32 GB (slots %s)."
@@ -1399,7 +1585,10 @@ def _selfsign_prepare_and_arm(j):
             f.write(signed)
     except Exception as e:
         j.add("Re-signing failed: %s" % e, "bad"); return False
-    j.last_patched = out
+    made = image_info(out) or {}
+    if made.get("is_32gb") is not True or made.get("model") != st["model"]:
+        j.add("The patched image failed its self-check. Nothing was flashed.", "bad")
+        return False
     j.add("Patched and signed (both layers): %s (%.1f MB)" % (out, _safe_size(out) / 1048576), "ok")
     # The AppImage is a per-user FUSE mount (user_id=1000): root - the arm
     # script runs under pkexec - cannot read files inside it (Permission
@@ -1455,10 +1644,11 @@ efibootmgr -n "$NUM" >/dev/null
     if rc != 0:
         j.add("Arming the UEFI helper failed - no changes were applied.", "bad")
         return False
-    write_selfsign_state({"phase": "armed", "image": out,
+    write_selfsign_state({"phase": "armed", "image": out, "sha256": sha256_file(out),
+                          "board": board_id(), "hw_ok": True,
                           "boot_id": _current_boot_id()})
     j.add("Armed. Rebooting to run the UEFI helper; reopen the app afterwards and "
-          "click Finish self-signed flash.", "ok")
+          "press Finish 32 GB flash.", "ok")
     j.popen_stream("reboot", privileged(["bash", "-c", "sync; systemctl reboot"]))
     return True
 
@@ -1471,9 +1661,12 @@ def job_selfsign(j):
     Stage 2 (after the helper ran): stage the image with h2offt -all -N, reboot.
     The firmware then applies the self-signed image - no QA key needed.
     """
-    state = read_selfsign_state() or {}
-    if state.get("phase") == "armed" and os.path.isfile(state.get("image", "")):
+    state = armed_state()
+    if state:
         return _selfsign_stage(j, state)
+    if not getattr(j, "confirmed", False):
+        j.add("Nothing is prepared to finish. Press Flash 32 GB to start.", "bad")
+        clear_selfsign_state(); return False
     return _selfsign_prepare_and_arm(j)
 
 
@@ -1510,9 +1703,9 @@ def job_revert16(j):
         "then echo 'WARNING: an authenticated SecureFlashCertData survived cleanup - "
         "a QA flash may be ignored by the firmware (see README Known issues).'; fi; "
     ) + _boot_clean_shell() + (
-        "%s %s -all || echo 'note: h2offt exited non-zero - staging usually still OK'"
-        % (shlex.quote(H2OFFT), shlex.quote(stock))
+        _h2offt_shell(stock, "-all")
     )
+    old_marker = read_flash_marker()
     try:
         with open(FLASH_MARKER, "w") as f:
             json.dump({"at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -1524,7 +1717,9 @@ def job_revert16(j):
     if rc == 0:
         j.add("Stock BIOS staged. The Deck reboots and comes back at 16 GB.", "ok")
     else:
-        j.add("Revert reported an error - the current BIOS is still intact.", "bad")
+        _restore_marker(old_marker)
+        j.add("The revert did not complete. If the Deck restarts at 16 GB it did apply; "
+              "otherwise the current BIOS is unchanged.", "bad")
     return rc == 0
 
 
@@ -2043,7 +2238,7 @@ except Exception:
 if not active:
     try:
         subprocess.run(["notify-send", "-u", "critical", "DeckRAM32 Keeper",
-            "32GB mod is NOT active (RAM=%s GB). Open DeckRAM32 Keeper to re-flash." % g])
+            "32GB is NOT active (RAM=%s GB). Open DeckRAM32 Keeper to restore it." % g])
     except Exception:
         pass
 '''
@@ -2064,7 +2259,7 @@ _DESKTOP = """[Desktop Entry]
 Type=Application
 Name=DeckRAM32 Keeper
 GenericName=Steam Deck 32GB RAM mod keeper
-Comment=Back up, patch and keep the 32GB RAM mod alive on Steam Deck LCD
+Comment=Back up, patch and keep the 32GB RAM mod alive on Steam Deck LCD and OLED
 Exec=%s
 Icon=%s
 Terminal=false
@@ -2346,7 +2541,53 @@ def build_gui():
         lay.addWidget(k); lay.addWidget(v); lay.addWidget(d)
         return fr, k, v, d
 
-    class FlashDialog(QDialog):
+    class FitDialog(QDialog):
+        """Opens tall enough for its wrapped text. Qt caps a new dialog at 2/3 of
+        the screen height, which cut warnings off on the Deck's 800px screen."""
+        def showEvent(self, ev):
+            super().showEvent(ev)
+            lay = self.layout()
+            if lay is None or not lay.hasHeightForWidth():
+                return
+            room = self.screen().availableGeometry()
+            w = self.width()
+            while lay.totalHeightForWidth(w) > room.height() - 40 and w < room.width() - 80:
+                w += 40
+            h = min(lay.totalHeightForWidth(w), room.height())
+            if w > self.width() or h > self.height():
+                self.resize(max(w, self.width()), max(h, self.height()))
+                self.move(room.center() - self.rect().center())
+
+    class HardwareDialog(FitDialog):
+        """Asked before a 32 GB flash on a Deck never seen running 32 GB."""
+        def __init__(self, parent):
+            super().__init__(parent)
+            self.setWindowTitle("Are 32 GB chips fitted?")
+            self.setModal(True); self.setMinimumWidth(520)
+            lay = QVBoxLayout(self); lay.setContentsMargins(22, 22, 22, 22); lay.setSpacing(12)
+            h = QLabel("Has this Deck had 32 GB memory chips soldered in?")
+            h.setWordWrap(True)
+            h.setStyleSheet("font-size:18px;font-weight:600;color:%s" % DANGER)
+            lay.addWidget(h)
+            p = QLabel("This app does not add memory. It only makes the BIOS use 32 GB "
+                       "chips that someone has already soldered onto the board.\n\n"
+                       "On a Deck with its original 16 GB chips, a 32 GB BIOS can stop it "
+                       "from starting at all. Fixing that can need the Deck opened and the "
+                       "BIOS chip rewritten with a hardware programmer.\n\n"
+                       "The app cannot check this for you: with a stock BIOS, both kinds of "
+                       "Deck report 16 GB. If you bought it used or are unsure, choose No.")
+            p.setWordWrap(True); p.setStyleSheet("color:#e8eef6;font-size:13px")
+            lay.addWidget(p)
+            row = QHBoxLayout()
+            no = QPushButton("No, or not sure"); no.setObjectName("cta")
+            no.clicked.connect(self.reject); no.setDefault(True)
+            yes = QPushButton("Yes, the chips were replaced"); yes.setObjectName("cancel")
+            yes.setAutoDefault(False); yes.clicked.connect(self.accept)
+            row.addWidget(no, 1); row.addWidget(yes, 1); lay.addLayout(row)
+            self.setStyleSheet(QSS)
+            no.setFocus()
+
+    class FlashDialog(FitDialog):
         def __init__(self, parent, st):
             super().__init__(parent)
             self.setWindowTitle("Confirm flash")
@@ -2383,6 +2624,14 @@ def build_gui():
                                "On AC power" if st["on_ac"] is True
                                else "On battery - plug in" if st["on_ac"] is False else "Power unknown"))
 
+            if st.get("notes"):
+                nl = QLabel("Check this image before you flash:\n" +
+                            "\n".join("-  " + x for x in st["notes"]))
+                nl.setWordWrap(True)
+                nl.setStyleSheet("color:%s;font-size:12px;background:#231b10;"
+                                 "border:1px solid #4a3a1a;border-radius:10px;padding:10px" % WARN)
+                lay.addWidget(nl)
+
             if not st.get("blocked"):
                 nb = QLabel(
                     "SteamOS BIOS auto-updates are NOT blocked. SteamOS can revert this "
@@ -2404,7 +2653,7 @@ def build_gui():
                                  "border:1px solid #3a2d18;border-radius:8px;padding:8px" % WARN)
                 lay.addWidget(aw)
 
-            qa_mark = "  This image carries Insyde's QA signature - no NVRAM injection needed." if st.get("last_patched") and is_qa_signed(st.get("last_patched")) else ""
+            qa_mark = "  This image carries Insyde's QA signature." if st.get("last_patched") and is_qa_signed(st.get("last_patched")) else ""
             if qa_mark:
                 ql = QLabel(qa_mark.strip())
                 ql.setWordWrap(True)
@@ -2465,7 +2714,7 @@ def build_gui():
             if self.cf.text().strip() == "FLASH":
                 self.accept()
 
-    class SelfSignDialog(QDialog):
+    class SelfSignDialog(FitDialog):
         """Typed-FLASH confirmation for the self-signed (patch-your-own-BIOS) path.
         Keeps the 'nothing is flashed without typing FLASH' invariant for the
         self-signed flow too, and spells out that it's two reboots."""
@@ -2534,7 +2783,7 @@ def build_gui():
         _changed = FlashDialog._changed
         _try_accept = FlashDialog._try_accept
 
-    class RevertDialog(QDialog):
+    class RevertDialog(FitDialog):
         """Typed-FLASH confirmation for downgrading back to the stock 16 GB BIOS."""
         def __init__(self, parent, st):
             super().__init__(parent)
@@ -2583,7 +2832,7 @@ def build_gui():
         _changed = FlashDialog._changed
         _try_accept = FlashDialog._try_accept
 
-    class DownloadDialog(QDialog):
+    class DownloadDialog(FitDialog):
         """Pick a maintainer, choose a 32GB image, download from cache or the web."""
         def __init__(self, parent, device_model=None):
             super().__init__(parent)
@@ -2845,6 +3094,12 @@ def build_gui():
 
         # ---- lifecycle ----
         def closeEvent(self, ev):
+            # Closing kills the running job's output pipe, which could stop a
+            # backup or flash halfway. Wait for it instead.
+            if self.busy:
+                self._log("A job is still running - wait for it to finish before "
+                          "closing.", "warn")
+                ev.ignore(); return
             try:
                 self.timer.stop()
             except Exception:
@@ -2878,7 +3133,11 @@ def build_gui():
                 self.vsub.setText("Nothing to do - you are good.")
             else:
                 self.verdict.setText("Running at stock memory"); self.verdict.setStyleSheet("color:%s;font-size:15px;font-weight:600" % WARN)
-                self.vsub.setText("A SteamOS update likely reset the BIOS. Flash 32 GB to restore the mod.")
+                self.vsub.setText(
+                    "This Deck has run 32 GB before, so a SteamOS update likely reset the "
+                    "BIOS. Flash 32 GB to restore it." if d.get("hw32") else
+                    "Only flash 32 GB if 32 GB chips have been soldered into this Deck. "
+                    "On original 16 GB chips it can stop the Deck from starting.")
 
             model = {"lcd": "Steam Deck LCD", "oled": "Steam Deck OLED"}.get(d["model"], "Model unknown")
             self.meta.setText("%s,  BIOS %s%s" % (model, d["bios"] or "?",
@@ -2889,13 +3148,15 @@ def build_gui():
             # the image was staged but never applied.
             fa = d.get("flash_attempt") or {}
             if fa and not modded:
-                if d.get("bios_tagged"):
+                if fa.get("mode") == "revert-stock-16gb":
+                    self.vsub.setText("Running the stock 16 GB BIOS you went back to.")
+                elif d.get("bios_tagged"):
                     self.vsub.setText("Patched BIOS %s is running, but RAM is still "
                                       "stock - memory training fell back to 16GB."
                                       % (d["bios"] or ""))
                 else:
-                    self.vsub.setText("Last flash (%s, %s) did NOT take: the BIOS "
-                                      "version is untagged and RAM is still stock."
+                    self.vsub.setText("RAM is still 16 GB after the last flash (%s, %s). "
+                                      "Run Verify live BIOS to see why."
                                       % (fa.get("at", "?")[5:16].replace("T", " "),
                                          fa.get("mode", "?")))
             elif fa and modded:
@@ -2923,15 +3184,15 @@ def build_gui():
             setfact(self.f_pow, "Power", pw, pd, pc)
 
             good = modded
-            self.pill.setText("32GB active" if good else ("Unknown" if d["ram_gb"] is None else "Needs re-flash"))
+            self.pill.setText("32GB active" if good else ("Unknown" if d["ram_gb"] is None else
+                              "Needs re-flash" if d.get("hw32") else "16GB"))
             self.update_cta()
 
         # ---- primary button ----
         def on_cta(self):
             if self.busy:
                 self._log("Busy - one job at a time.", "warn"); return
-            _ss = read_selfsign_state() or {}
-            if _ss.get("phase") == "armed" and os.path.isdir(os.path.dirname(_ss.get("image", ""))):
+            if armed_state():
                 # Stage 2: already armed and confirmed earlier - just finish.
                 self.start_job("selfsign"); return
             if self._prepared_patch and os.path.isfile(self._prepared_patch):
@@ -2965,17 +3226,28 @@ def build_gui():
             LCD or OLED; if already armed, finishes without re-confirming."""
             if self.busy:
                 self._log("Busy - one job at a time.", "warn"); return
-            _ss = read_selfsign_state() or {}
-            if _ss.get("phase") == "armed" and os.path.isfile(_ss.get("image", "")):
+            if armed_state():
                 self.start_job("selfsign"); return
             st = self.st or {}
             if st.get("model") not in ("lcd", "oled"):
                 self._log("Self-signed flash needs a Steam Deck LCD or OLED (model "
                           "unknown). Use Download instead.", "bad")
                 return
+            if not self._confirm_hardware():
+                return
             dlg = SelfSignDialog(self, st)
             if dlg.exec() == QDialog.Accepted:
-                self.start_job("selfsign")
+                self.start_job("selfsign", confirmed=True)
+
+        def _confirm_hardware(self):
+            """True if 32 GB chips are proven, or the user says they are fitted."""
+            if (self.st or {}).get("hw32"):
+                return True
+            if HardwareDialog(self).exec() == QDialog.Accepted:
+                return True
+            self._log("Not flashed. A 32 GB BIOS is only for a Deck with 32 GB chips "
+                      "soldered in.", "warn")
+            return False
 
         def open_revert16(self):
             """Confirm (typed FLASH) and flash the stock BIOS to go back to 16 GB."""
@@ -3068,10 +3340,11 @@ def build_gui():
             if info.get("is_32gb") is False:
                 notes.append("NOT 32GB-patched")
             if info.get("qa_signed") is False:
-                notes.append("self-signed - use the Self-signed 32GB flash step")
+                notes.append("not QA-signed - a genuine Valve stock image, or use Flash 32 GB")
             scr = info.get("screen") or "stock"
-            if scr != "stock":
-                notes.append("%s screen build - only for a %s-modded screen" % (scr, scr))
+            if scr != "stock" and scr != panel_screen():
+                notes.append("this is a %s SCREEN build. On an original Steam Deck screen "
+                             "you may get no picture" % scr)
             ce = catalog_entry_for_filename(self._prepared_patch)
             if ce is not None and not (ce.get("sha256") or ce.get("md5")):
                 notes.append("integrity not verified against a known checksum "
@@ -3080,28 +3353,7 @@ def build_gui():
 
         def update_cta(self):
             ready = bool(self._prepared_patch and os.path.isfile(self._prepared_patch))
-            extra = ""
-            if ready:
-                notes = self._prepared_warnings()
-                if notes:
-                    extra = "\n  - " + "\n  - ".join(notes)
-            # announce a newer signed 32GB image if the cached catalogue has one
-            try:
-                nxt = newest_stock_image(fetch_catalog(),
-                                         model=(self.st or {}).get("model"))
-                cur = (self.st or {}).get("bios") or ""
-                if nxt and cur and nxt.get("bios") and nxt["bios"] > cur:
-                    extra += "\n  - newer signed 32GB image available: %s (%s) - use Download" % (
-                        nxt.get("bios"), nxt.get("maintainer"))
-            except Exception:
-                pass
-            # self.lead_label is a short caption under the sidebar Flash button;
-            # keep it to one concise line. Detailed notes (prepared-image
-            # warnings, a newer catalogue image) still surface in the flash
-            # confirmation dialog, so they are not crammed into the caption here.
-            _ = extra  # computed for compatibility; not shown in the caption
-            _ss = read_selfsign_state() or {}
-            if _ss.get("phase") == "armed":
+            if armed_state():
                 self.cta.setText("Finish 32 GB flash")
                 self.lead_label.setText("helper armed - click to finish & reboot")
             elif ready:
@@ -3123,7 +3375,7 @@ def build_gui():
                 self.route2_btn.style().polish(self.route2_btn)
 
         # ---- jobs ----
-        def start_job(self, action):
+        def start_job(self, action, confirmed=False):
             if self.busy:
                 self._log("Busy - one job at a time.", "warn"); return
             fn = JOB_FUNCS.get(action)
@@ -3133,6 +3385,7 @@ def build_gui():
             self._set_enabled(False)
             self.emitter = Emitter()
             self.emitter.last_patched = self._prepared_patch   # carry readiness forward
+            self.emitter.confirmed = self.emitter.hw_ok = confirmed
             if action == "download":
                 self.emitter.entry = self._download_entry
             self.emitter.line.connect(self._log)
@@ -3141,13 +3394,14 @@ def build_gui():
             self.jobthread = JobThread(action, fn, self.emitter)
             self.jobthread.start()
 
-        def run_flash(self, patched):
+        def run_flash(self, patched, hw_ok=False):
             if self.busy:
                 self._log("Busy - one job at a time.", "warn"); return
             self.busy = True
             self._set_enabled(False)
             self.emitter = Emitter()
             self.emitter.last_patched = patched
+            self.emitter.hw_ok = hw_ok
             self.emitter.line.connect(self._log)
             self.emitter.done.connect(self._job_done)
             self._current_action = "flash"
@@ -3180,9 +3434,12 @@ def build_gui():
             patched = self._prepared_patch or (self.emitter.last_patched if self.emitter else None)
             st = dict(self.st)
             st["last_patched"] = patched
+            st["notes"] = self._prepared_warnings()
+            if patched and image_needs_32gb(patched) and not self._confirm_hardware():
+                return
             dlg = FlashDialog(self, st)
             if dlg.exec() == QDialog.Accepted:
-                self.run_flash(patched)
+                self.run_flash(patched, hw_ok=True)
 
         # ---- log ----
         def _log(self, msg, cls=""):

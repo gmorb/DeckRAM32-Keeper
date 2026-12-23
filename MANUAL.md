@@ -15,6 +15,18 @@ Press **Flash 32 GB**, type `FLASH`, and the app patches your own firmware to
 32 GB, signs it so the Deck's firmware will accept it, and flashes it — with a
 verified backup, pre-flight checks, and a live verification afterwards.
 
+> ### Only for Decks with 32 GB chips soldered in
+>
+> This app does **not** add memory. **Never flash a 32 GB BIOS on a Deck that
+> still has its original 16 GB chips.** The BIOS would set the memory up for chips
+> that aren't there, and the Deck may not start again: no picture, no USB, no
+> SteamOS. Getting it back can mean opening the Deck and rewriting the BIOS chip
+> with a CH341A programmer and your backup.
+>
+> The app can't tell for you: on a stock BIOS, a modded Deck and an original one
+> both report 16 GB. Until it has seen your Deck running 32 GB, it asks you to
+> confirm the chips were replaced. If you aren't sure, don't flash.
+
 > **This tool writes firmware. A mistake can brick the device.** Read
 > *Before you begin* and keep a backup **off** the Deck before you flash anything.
 
@@ -127,7 +139,8 @@ and OLED.
 the backup off the Deck. Then:
 
 1. Press the big blue **Flash 32 GB** button.
-2. Read the confirmation — model, backup, power — and type **`FLASH`**.
+2. If the app hasn't seen this Deck run 32 GB before, confirm that 32 GB chips
+   are fitted. Then read the confirmation — model, backup, power — and type **`FLASH`**.
 3. The app patches the BIOS already on your Deck to 32 GB, re-signs it, arms the
    one-time UEFI helper, and reboots.
 4. After that reboot, **reopen the app and press Finish 32 GB flash.** The Deck
@@ -140,9 +153,10 @@ the backup off the Deck. Then:
 > image; the second applies it. Don't interrupt either one or cut the power.
 
 > **First boot after flashing can sit on the logo for a minute or two** while the
-> Deck retrains memory. That is expected. If it never returns, hold **Power** for
-> ~15 seconds to force off, then power on — the Deck falls back to the previous
-> firmware and nothing is lost.
+> Deck retrains memory. That is expected; leave it for at least 10 minutes. If
+> it still hasn't returned, hold **Power** for ~15 seconds to force off, then
+> power on. That can recover a stuck memory training, but **it does not bring the
+> old BIOS back**. If the Deck still won't start, see *Recovery* below.
 
 **Why this is safe.** The firmware still verifies a signature before it writes;
 the helper simply enrols the app's key for a single operation. The app also keeps
@@ -304,9 +318,14 @@ See *Known issue* above — a leftover trust certificate. Re-flash via **Flash
 32 GB** (self-signed) to clear it.
 
 **The Deck sits at the boot logo after a flash.**
-Give it a few minutes — that is memory training. If it doesn't return, hold
-**Power** ~15 seconds to force off, then power on; the Deck boots the previous
-firmware and nothing is lost.
+Give it at least 10 minutes — that is memory training. If it doesn't return, hold
+**Power** ~15 seconds to force off, then power on.
+
+**Recovery: the Deck won't start at all after a flash.**
+The new BIOS is already written, so the old one does not come back by itself.
+The dependable fix is to rewrite the BIOS chip with a CH341A programmer (with a
+1.8 V adapter) and the backup you copied off the Deck. This is why the backup has
+to be somewhere other than the Deck.
 
 **The password prompt never appears in Game Mode.**
 Use Desktop Mode, or let the app start the KDE polkit agent (it attempts this

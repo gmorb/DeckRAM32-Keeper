@@ -42,16 +42,14 @@ dialog** appears before the backup and the flash. That is not a terminal.
 
 ## How the flash works
 
-The app flashes only genuine Insyde **QA-signed** images. It elevates once and
-runs `h2offt <image>.fd -all`; the firmware verifies the image against its
-built-in QA certificate, so there is no re-signing and no NVRAM injection. (The
-old self-signed / CVE-2025-4275 path, which staged a re-sign helper to
-`~/DeckRAM32/priv`, was removed in 3.5.0 — it never applied on real hardware.)
+Two routes: a genuine Insyde **QA-signed** image goes straight to
+`h2offt <image>.fd -all`, and **Flash 32 GB** patches and self-signs the installed
+BIOS, then applies it in two stages through a UEFI helper. See AGENTS.md.
 
 ## Safety gates (all preserved from the original)
 
-Verified backup (size floor + sha256), pre-flight hard-blocks (LCD model, backup,
-h2offt, AC/battery, disk), typed **FLASH** confirmation, OLED refusal,
-QA-signature requirement, check-only guardian, one job at a time.
+Verified backup (size floor + sha256), pre-flight hard-blocks (known model, backup,
+h2offt, AC/battery, disk), typed **FLASH** confirmation, model match,
+32 GB chip confirmation, QA-signature requirement on image files, check-only guardian, one job at a time.
 
 BIOS flashing can brick the device. Keep a CH341A programmer and your backup safe.
