@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.9.0-screentest1
+
+**Test build. The screen route has never been run on a real Deck.**
+
+- **New, hidden: Screen upgrade (test)**, shown only with `--screen-test`. Installs
+  the DeckHD or DeckSight 32 GB BIOS through the self-signed route, so a leftover
+  certificate can't make the Deck ignore it. Can also go back to the original
+  screen. See docs/SCREEN_TEST.md.
+- It uses the maker's checksummed image unchanged except for the signatures, and
+  checks the controller firmware's checksum. It does not use SD-APCB-Tool's
+  `--screen` option, which breaks that checksum and omits panel start-up commands.
+- **Fix: Verify live BIOS reported a stock 16 GB OLED as patched.** A raw dump has
+  no model header, so the LCD rules were applied.
+- Verify live BIOS now names the screen the LCD BIOS supports.
+- Downloaded screen images now warn when a leftover certificate may block them.
+
+## 3.8.15
+
+- **Fix: DeckHD BIOS images and Decks were never recognised.** The screen ID had its
+  two bytes swapped, so DeckHD builds showed as "stock" and the 3.8.14 check that
+  stops Flash 32 GB from removing DeckHD support did not trigger.
+
 ## 3.8.14
 
 Safety release. Tested on genuine Valve LCD and OLED BIOS files and in the UI,

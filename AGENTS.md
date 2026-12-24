@@ -78,6 +78,19 @@ through the app, 3.8.13 makes the hero button the self-signed **Flash 32 GB** on
 both (`on_cta`/`update_cta` route `model in ("lcd","oled")` to self-sign, unknown
 to download); the QA-signed Download is the secondary route on both.
 
+## Screen upgrade route (experimental, hidden)
+
+`job_screen` (only with `--screen-test`) re-signs the screen maker's complete,
+checksummed 32 GB image and sends it through the self-signed stages. **Not proven
+on hardware. Never show it by default until DeckHD and DeckSight runs are both
+confirmed.**
+
+**Never use the vendored tool's `--screen` option for a flash.** It replaces only
+the EDID. DeckHD's own patcher (github.com/DeckHD/BiosMaker) also rewrites the
+display ID, panel start-up commands and timings in the controller firmware, at
+flash offsets 0x0 and 0x40000, and then fixes its checksum. The tool leaves both
+copies with a bad checksum. `screen_image_problem()` refuses such an image.
+
 ## Reverting to stock 16 GB
 
 Two ways to undo the mod, both firmware-verified:

@@ -62,7 +62,7 @@ from shutil import which, copy2, disk_usage
 # ============================================================================
 
 APP_NAME     = "DeckRAM32 Keeper"
-APP_VERSION  = "3.8.14"
+APP_VERSION  = "3.9.0-screentest1"
 
 H2OFFT       = "/usr/share/jupiter_bios_updater/h2offt"
 JUPITER_BIOS = "/usr/share/jupiter_bios"
@@ -108,7 +108,8 @@ HTTP_UA       = "DeckRAM32-Keeper/" + APP_VERSION
 
 # EDID manufacturer ids of the aftermarket screens (DeckHD / DeckSight).
 # A stock panel's EDID has another id, so this detects screen-patched images.
-SCREEN_MFR_IDS = {bytes([0x04, 0x11]): "DeckHD", bytes([0x12, 0x6F]): "DeckSight"}
+# EDID bytes 8-9; must match the vendored tool's SCREEN_PROFILES (0x1104 = "DHD").
+SCREEN_MFR_IDS = {bytes([0x11, 0x04]): "DeckHD", bytes([0x12, 0x6F]): "DeckSight"}
 
 # Seeded catalogue of verified QA-signed 32GB images. "sha256"/"md5" are the
 # expected digest of the extracted .fd (checked after download and on cache use).
@@ -211,6 +212,13 @@ _VENDOR_CANDIDATES = [
     os.path.expanduser("~/SD-APCB-Tool"),
     os.path.join(WORK_DIR, "SD-APCB-Tool"),
 ]
+
+
+# EXPERIMENTAL: the screen-upgrade route has never been run on a real Deck. It is
+# hidden unless the app is started with --screen-test. Do not enable it by
+# default until a DeckHD and a DeckSight run have both been confirmed.
+SCREEN_TEST = "--screen-test" in sys.argv
+SCREEN_NAMES = {"deckhd": "DeckHD", "decksight": "DeckSight"}
 
 
 def is_game_mode():
@@ -366,6 +374,62 @@ def hw32_proven(total_gb):
                 pass
         return True
     return bool(bid and known == bid)
+
+
+def flash_payload(data):
+    """The raw 16 MB flash contents inside a .fd, or the data itself for a dump."""
+    i = data.find(b"$_IFLASH_BIOSIMG")
+    if i < 0:
+        return data
+    size = struct.unpack_from("<I", data, i + 20)[0]
+    return data[i + 24:i + 24 + size]
+
+
+def lcd_controller_ok(data):
+    """True if both copies of the LCD Deck's embedded-controller firmware pass
+    their own checksum (sum of 0x2000..0x1F7FD, stored big-endian at 0x1F7FE).
+
+    The panel start-up commands live in that firmware. A screen patch that edits
+    it without fixing the checksum - as the vendored tool's --screen option
+    does - leaves the Deck's power controller with a corrupt image."""
+    rom = flash_payload(data)
+    if len(rom) < 0x60000:
+        return False
+    for base in (0, 0x40000):
+        ec = rom[base:base + 0x20000]
+        want = struct.unpack_from(">H", ec, 0x1F7FE)[0]
+        if not want or sum(ec[0x2000:0x1F7FE]) & 0xFFFF != want:
+            return False
+    return True
+
+
+def screen_in(data):
+    """Which panel a BIOS image or dump is built for: deckhd/decksight/stock."""
+    pos = 0
+    while True:
+        j = data.find(bytes([0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]), pos)
+        if j < 0:
+            return "stock"
+        if data[j + 8:j + 10] in SCREEN_MFR_IDS:
+            return SCREEN_MFR_IDS[data[j + 8:j + 10]].lower()
+        pos = j + 1
+
+
+def screen_image_problem(path, screen):
+    """Why this file must not be used as the BIOS for that screen, or None."""
+    e = trusted_catalog_entry(path) or {}
+    if e.get("screen") != screen or e.get("ram") != "32GB" or entry_model(e) != "lcd":
+        return "is not the checksummed %s 32 GB image" % SCREEN_NAMES.get(screen, screen)
+    info = image_info(path) or {}
+    if info.get("model") != "lcd" or info.get("is_32gb") is not True:
+        return "is not a 32 GB Steam Deck LCD BIOS"
+    with open(path, "rb") as f:
+        data = f.read()
+    if screen_in(data) != screen:
+        return "does not contain %s support" % SCREEN_NAMES[screen]
+    if not lcd_controller_ok(data):
+        return "has a damaged controller section"
+    return None
 
 
 def image_needs_32gb(path):
@@ -678,19 +742,7 @@ def image_info(path):
             info["model"] = bios_family(info["bios"])
     except Exception:
         pass
-    try:
-        pos = 0
-        while True:
-            j = data.find(bytes([0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]), pos)
-            if j < 0:
-                break
-            mid = data[j + 8:j + 10]
-            if mid in SCREEN_MFR_IDS:
-                info["screen"] = SCREEN_MFR_IDS[mid].lower()
-                break
-            pos = j + 1
-    except Exception:
-        pass
+    info["screen"] = screen_in(data)
     try:
         mod = load_apcb_module(find_apcb_tool())
         if mod:
@@ -1469,6 +1521,9 @@ def _selfsign_stage(j, state):
         clear_selfsign_state(); return False
     ensure_polkit_agent()
     j.add("Staging the self-signed image and rebooting to let the firmware apply it.", "acc")
+    if state.get("screen"):
+        j.add("The original screen is expected to go black after this. Use the external "
+              "monitor, run Verify live BIOS, and only then swap the screen.", "warn")
     script = (
         "set -e; "
         # h2offt returns 194 even when it staged fine, so do not trust its code
@@ -1526,7 +1581,7 @@ def _selfsign_prepare_and_arm(j):
     if not hw32_gate(j, st):
         return False
     scr = panel_screen()
-    if scr in ("deckhd", "decksight"):
+    if scr in ("deckhd", "decksight") and not getattr(j, "to_stock_screen", False):
         j.add("This Deck runs a %s screen BIOS. Flash 32 GB builds from Valve's stock "
               "BIOS, which does not support that screen. Use Download a BIOS image and "
               "pick the %s build." % (scr, scr), "bad")
@@ -1536,10 +1591,7 @@ def _selfsign_prepare_and_arm(j):
     if not tool or not stock:
         j.add("Could not find the patch tool or the installed stock BIOS.", "bad"); return False
     key = selfsign_asset("selfsign_key.pem")
-    cert = selfsign_asset("selfsign_cert.der")
-    sfapp = selfsign_asset("sfapp.efi")
-    resign = load_resign_module()
-    if not (key and cert and sfapp and resign):
+    if not key:
         j.add("The bundled self-sign assets are missing - this build is broken.", "bad")
         return False
     os.makedirs(WORK_DIR, exist_ok=True)
@@ -1572,6 +1624,19 @@ def _selfsign_prepare_and_arm(j):
     rc = j.popen_stream("patch", cmd, cwd=os.path.dirname(tool), clean_env=False)
     if rc != 0 or _safe_size(out) < MIN_BIOS_BYTES:
         j.add("Patch failed or produced an undersized file.", "bad"); return False
+    return _selfsign_sign_and_arm(j, st, out)
+
+
+def _selfsign_sign_and_arm(j, st, out, screen=None):
+    """Sign both layers of `out` in place with the bundled identity, check the
+    result, arm the UEFI helper for the next boot and reboot."""
+    key = selfsign_asset("selfsign_key.pem")
+    cert = selfsign_asset("selfsign_cert.der")
+    sfapp = selfsign_asset("sfapp.efi")
+    resign = load_resign_module()
+    if not (key and cert and sfapp and resign):
+        j.add("The bundled self-sign assets are missing - this build is broken.", "bad")
+        return False
     try:
         from cryptography.hazmat.primitives.serialization import load_pem_private_key
         with open(key, "rb") as f:
@@ -1586,7 +1651,9 @@ def _selfsign_prepare_and_arm(j):
     except Exception as e:
         j.add("Re-signing failed: %s" % e, "bad"); return False
     made = image_info(out) or {}
-    if made.get("is_32gb") is not True or made.get("model") != st["model"]:
+    if (made.get("is_32gb") is not True or made.get("model") != st["model"]
+            or made.get("screen") != (screen or "stock")
+            or flash_payload(signed) != flash_payload(raw)):
         j.add("The patched image failed its self-check. Nothing was flashed.", "bad")
         return False
     j.add("Patched and signed (both layers): %s (%.1f MB)" % (out, _safe_size(out) / 1048576), "ok")
@@ -1645,7 +1712,7 @@ efibootmgr -n "$NUM" >/dev/null
         j.add("Arming the UEFI helper failed - no changes were applied.", "bad")
         return False
     write_selfsign_state({"phase": "armed", "image": out, "sha256": sha256_file(out),
-                          "board": board_id(), "hw_ok": True,
+                          "board": board_id(), "hw_ok": True, "screen": screen,
                           "boot_id": _current_boot_id()})
     j.add("Armed. Rebooting to run the UEFI helper; reopen the app afterwards and "
           "press Finish 32 GB flash.", "ok")
@@ -1668,6 +1735,64 @@ def job_selfsign(j):
         j.add("Nothing is prepared to finish. Press Flash 32 GB to start.", "bad")
         clear_selfsign_state(); return False
     return _selfsign_prepare_and_arm(j)
+
+
+def job_screen(j):
+    """EXPERIMENTAL (--screen-test): flash the screen maker's 32 GB BIOS through the
+    self-signed route, so a certificate left by an earlier self-signed flash does
+    not make the firmware ignore it.
+
+    The maker's image is used complete and unmodified apart from its signatures.
+    Never build one with the vendored tool's --screen option: it swaps the EDID but
+    not the panel start-up commands, and breaks the controller checksum."""
+    j.set_step("screen")
+    if not SCREEN_TEST or not getattr(j, "confirmed", False):
+        j.add("The screen upgrade test is not enabled.", "bad"); return False
+    if armed_state():
+        j.add("Another flash is already prepared. Finish that one first.", "bad")
+        return False
+    screen = getattr(j, "screen", None)
+    if screen == "stock":
+        j.to_stock_screen = True
+        j.add("Preparing 32 GB for the original Steam Deck screen.", "acc")
+        return _selfsign_prepare_and_arm(j)
+    st = gather_status()
+    if st.get("model") != "lcd":
+        j.add("DeckHD and DeckSight only fit the Steam Deck LCD.", "bad"); return False
+    _, blockers = preflight_checks(st)
+    if blockers:
+        for b in blockers:
+            j.add("BLOCKED: %s - %s" % (b["label"], b["detail"]), "bad")
+        return False
+    if not (st.get("backup") or j.backup_ok):
+        j.add("No valid BIOS backup found. Make a backup first.", "bad"); return False
+    if not hw32_gate(j, st):
+        return False
+    entry = next((e for e in KNOWN_IMAGES if e.get("screen") == screen
+                  and e.get("ram") == "32GB" and (e.get("sha256") or e.get("md5"))), None)
+    if screen not in SCREEN_NAMES or not entry:
+        j.add("No checksummed image is available for that screen.", "bad"); return False
+    j.entry = entry
+    ok = job_download(j)
+    src, j.last_patched = j.last_patched, None
+    j.set_step("screen")
+    if not ok or not src:
+        return False
+    problem = screen_image_problem(src, screen)
+    if problem:
+        j.add("Not flashing: %s %s." % (os.path.basename(src), problem), "bad")
+        return False
+    if (image_info(src) or {}).get("bios", "") < (st.get("bios") or ""):
+        j.add("This image is based on an older BIOS (%s) than the installed %s."
+              % (image_info(src)["bios"], st["bios"]), "warn")
+    _log_boot_issues(j, "arming")
+    out = os.path.join(WORK_DIR, "%s_%s_32GB_selfsign.fd"
+                       % (image_info(src)["bios"], SCREEN_NAMES[screen]))
+    try:
+        copy2(src, out)
+    except Exception as e:
+        j.add("Could not prepare the image: %s" % e, "bad"); return False
+    return _selfsign_sign_and_arm(j, st, out, screen)
 
 
 def job_revert16(j):
@@ -1764,7 +1889,8 @@ def job_verify_live(j):
     #  - OLED: ships NO slot at 32GB and its 32GB image flips ALL of them, and the
     #    LCD module-name prefixes don't match OLED memory - so use the all-slots
     #    signal (every entry at 0xB5/0x0A).
-    dev_model = (image_info(dump) or {}).get("model")
+    # A raw dump has no .fd header, so image_info() cannot name its model.
+    dev_model = (image_info(dump) or {}).get("model") or st.get("model")
     capable = capable_ok = already = total = 0
     for b in memg:
         try:
@@ -1783,6 +1909,12 @@ def job_verify_live(j):
         j.add("  MEMG @0x%08X checksum %s: %s"
               % (b.offset, "VALID" if b.checksum_valid else "INVALID",
                  ", ".join("%d:%02X/%02X" % s for s in slots)), "dim")
+    if dev_model == "lcd":
+        scr = screen_in(data)
+        j.add("Screen support in the live BIOS: %s"
+              % SCREEN_NAMES.get(scr, "original Steam Deck screen"), "acc")
+        if scr != "stock" and not lcd_controller_ok(data):
+            j.add("The controller section of the live BIOS fails its checksum.", "warn")
     tagged = VERSION_TAG.encode() in data
     j.add("BIOS version tag '%s' present in live flash: %s"
           % (VERSION_TAG, "YES" if tagged else "no"), "ok" if tagged else "warn")
@@ -2279,6 +2411,7 @@ JOB_FUNCS = {
     "unblock":   job_unblock,
     "preflight": job_preflight,
     "selfsign":  job_selfsign,
+    "screen":    job_screen,
     "revert16":  job_revert16,
     "verify_live": job_verify_live,
     "download":    job_download,
@@ -2299,7 +2432,7 @@ def build_gui():
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
         QLabel, QPushButton, QTextEdit, QFrame, QDialog, QLineEdit, QSizePolicy,
-        QScrollArea, QFileDialog, QComboBox, QListWidget, QGraphicsDropShadowEffect,
+        QScrollArea, QFileDialog, QComboBox, QCheckBox, QListWidget, QGraphicsDropShadowEffect,
     )
 
     def add_shadow(w, blur=22, dy=5, alpha=150):
@@ -2783,6 +2916,64 @@ def build_gui():
         _changed = FlashDialog._changed
         _try_accept = FlashDialog._try_accept
 
+    class ScreenDialog(FitDialog):
+        """EXPERIMENTAL screen upgrade. finish=True is the second-stage reminder."""
+        def __init__(self, parent, finish=None):
+            super().__init__(parent)
+            self.setWindowTitle("Screen upgrade (test)")
+            self.setModal(True); self.setMinimumWidth(560)
+            lay = QVBoxLayout(self); lay.setContentsMargins(22, 18, 22, 18); lay.setSpacing(9)
+            h = QLabel("Finish the %s BIOS" % finish if finish else "Screen upgrade (test)")
+            h.setStyleSheet("font-size:18px;font-weight:600;color:%s" % DANGER)
+            lay.addWidget(h)
+            p = QLabel(
+                "After this reboot the original screen is expected to stay black. That is "
+                "normal: carry on using the external monitor." if finish else
+                "This has never been run on a real Deck. It installs the screen maker's "
+                "32 GB BIOS, signed by this app, before you swap the screen. Only continue "
+                "if you can recover the BIOS with a CH341A programmer.")
+            p.setWordWrap(True); p.setStyleSheet("color:#e8eef6;font-size:13px")
+            lay.addWidget(p)
+            self.pick = QComboBox()
+            if not finish:
+                self.pick.addItem("Choose the screen", None)
+                self.pick.addItem("DeckHD (BIOS F7A0131)", "deckhd")
+                self.pick.addItem("DeckSight (BIOS F7A0133)", "decksight")
+                self.pick.addItem("Original Steam Deck screen (go back)", "stock")
+                self.pick.currentIndexChanged.connect(lambda *_: self._changed())
+                lay.addWidget(self.pick)
+            self.mon = QCheckBox("An external monitor is connected and shows this window")
+            self.mon.setStyleSheet("color:#e8eef6;font-size:13px")
+            self.mon.toggled.connect(lambda *_: self._changed()); lay.addWidget(self.mon)
+            self.cf = QLineEdit(); self.cf.setObjectName("cf")
+            self.cf.setPlaceholderText("type FLASH")
+            self.cf.textChanged.connect(lambda *_: self._changed())
+            if not finish:
+                lay.addWidget(self.cf)
+                if IS_GAME_MODE:
+                    lay.addLayout(self._keyboard())
+            self.finish = finish
+            row = QHBoxLayout()
+            no = QPushButton("Cancel"); no.setObjectName("cancel"); no.clicked.connect(self.reject)
+            self.go = QPushButton("Finish and reboot" if finish else "Prepare and reboot")
+            self.go.setObjectName("go"); self.go.clicked.connect(self._try_accept)
+            row.addWidget(no); row.addWidget(self.go); lay.addLayout(row)
+            self.setStyleSheet(QSS); self._changed()
+
+        _keyboard = FlashDialog._keyboard
+
+        def _ready(self):
+            return self.mon.isChecked() and bool(self.finish or (
+                self.pick.currentData() and self.cf.text().strip() == "FLASH"))
+
+        def _changed(self):
+            self.go.setProperty("armed", "true" if self._ready() else "false")
+            self.go.style().unpolish(self.go); self.go.style().polish(self.go)
+
+        def _try_accept(self):
+            if self._ready():
+                self.accept()
+
     class RevertDialog(FitDialog):
         """Typed-FLASH confirmation for downgrading back to the stock 16 GB BIOS."""
         def __init__(self, parent, st):
@@ -3014,6 +3205,8 @@ def build_gui():
             self.step_buttons.append(self.route2_btn); sl.addWidget(self.route2_btn)
             navbtn("Flash a BIOS file", self.pick_and_flash_provided)
             navbtn("Downgrade to 16 GB", self.open_revert16, danger=True)
+            if SCREEN_TEST:
+                navbtn("Screen upgrade (test)", self.open_screen, danger=True)
 
             navlabel("SAFETY & MAINTENANCE")
             navbtn("Back up BIOS",        lambda _=False: self.start_job("backup"))
@@ -3194,7 +3387,7 @@ def build_gui():
                 self._log("Busy - one job at a time.", "warn"); return
             if armed_state():
                 # Stage 2: already armed and confirmed earlier - just finish.
-                self.start_job("selfsign"); return
+                self._finish_armed(); return
             if self._prepared_patch and os.path.isfile(self._prepared_patch):
                 # A QA image is already prepared this session: go straight to flash.
                 self.open_flash(); return
@@ -3227,7 +3420,7 @@ def build_gui():
             if self.busy:
                 self._log("Busy - one job at a time.", "warn"); return
             if armed_state():
-                self.start_job("selfsign"); return
+                self._finish_armed(); return
             st = self.st or {}
             if st.get("model") not in ("lcd", "oled"):
                 self._log("Self-signed flash needs a Steam Deck LCD or OLED (model "
@@ -3238,6 +3431,26 @@ def build_gui():
             dlg = SelfSignDialog(self, st)
             if dlg.exec() == QDialog.Accepted:
                 self.start_job("selfsign", confirmed=True)
+
+        def _finish_armed(self):
+            scr = (armed_state() or {}).get("screen")
+            if scr and ScreenDialog(self, SCREEN_NAMES.get(scr, scr)).exec() != QDialog.Accepted:
+                return
+            self.start_job("selfsign")
+
+        def open_screen(self):
+            """EXPERIMENTAL: install a DeckHD/DeckSight 32 GB BIOS (or go back)."""
+            if self.busy:
+                self._log("Busy - one job at a time.", "warn"); return
+            if armed_state():
+                self._finish_armed(); return
+            if (self.st or {}).get("model") != "lcd":
+                self._log("DeckHD and DeckSight only fit the Steam Deck LCD.", "bad"); return
+            if not self._confirm_hardware():
+                return
+            dlg = ScreenDialog(self)
+            if dlg.exec() == QDialog.Accepted:
+                self.start_job("screen", confirmed=True, screen=dlg.pick.currentData())
 
         def _confirm_hardware(self):
             """True if 32 GB chips are proven, or the user says they are fitted."""
@@ -3345,6 +3558,10 @@ def build_gui():
             if scr != "stock" and scr != panel_screen():
                 notes.append("this is a %s SCREEN build. On an original Steam Deck screen "
                              "you may get no picture" % scr)
+            if scr != "stock" and _aw_cert_note():
+                notes.append("a certificate from an earlier Flash 32 GB may make the Deck "
+                             "ignore this image. Do not swap the screen until Verify live "
+                             "BIOS shows %s support" % scr)
             ce = catalog_entry_for_filename(self._prepared_patch)
             if ce is not None and not (ce.get("sha256") or ce.get("md5")):
                 notes.append("integrity not verified against a known checksum "
@@ -3375,7 +3592,7 @@ def build_gui():
                 self.route2_btn.style().polish(self.route2_btn)
 
         # ---- jobs ----
-        def start_job(self, action, confirmed=False):
+        def start_job(self, action, confirmed=False, screen=None):
             if self.busy:
                 self._log("Busy - one job at a time.", "warn"); return
             fn = JOB_FUNCS.get(action)
@@ -3386,6 +3603,7 @@ def build_gui():
             self.emitter = Emitter()
             self.emitter.last_patched = self._prepared_patch   # carry readiness forward
             self.emitter.confirmed = self.emitter.hw_ok = confirmed
+            self.emitter.screen = screen
             if action == "download":
                 self.emitter.entry = self._download_entry
             self.emitter.line.connect(self._log)
